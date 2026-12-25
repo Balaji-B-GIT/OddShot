@@ -5,12 +5,14 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import com.oddshot.camera.model.PhotoItem
+import com.oddshot.camera.util.ExifHelper
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -51,29 +53,34 @@ class MediaRepository(
         }
 
         val uri = resolver.insert(collection, values) ?: return null
-        return runCatching {
-            val tempFile = File(context.cacheDir, displayName)
+        val tempFile = File(context.cacheDir, displayName)
+        return try {
             tempFile.outputStream().use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(70, 100), out)
             }
-            // Write camera EXIF metadata cleanly
+            // Write camera EXIF metadata cleanly (rational shutter fraction, orientation, model)
             runCatching {
                 val exif = ExifInterface(tempFile.absolutePath)
-                exif.setAttribute(ExifInterface.TAG_SOFTWARE, "OddShot Camera • ${cameraLabel ?: "Film"}")
+                exif.setAttribute(ExifInterface.TAG_MAKE, "OddShot")
+                exif.setAttribute(ExifInterface.TAG_MODEL, "OddShot • ${cameraLabel ?: "Film"}")
+                exif.setAttribute(ExifInterface.TAG_SOFTWARE, "OddShot Camera")
+                exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
                 exif.setAttribute(
                     ExifInterface.TAG_DATETIME_ORIGINAL,
                     SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date())
                 )
                 iso?.let { exif.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, it.toString()) }
                 shutterNs?.let {
-                    exif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, (it / 1_000_000_000.0).toString())
+                    exif.setAttribute(
+                        ExifInterface.TAG_EXPOSURE_TIME,
+                        ExifHelper.formatExposureFraction(it / 1_000_000_000.0)
+                    )
                 }
                 exif.saveAttributes()
             }
             resolver.openOutputStream(uri)?.use { out ->
                 tempFile.inputStream().use { inp -> inp.copyTo(out) }
-            }
-            tempFile.delete()
+            } ?: error("Cannot open MediaStore output stream")
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
@@ -81,9 +88,12 @@ class MediaRepository(
             }
             cameraLabel?.let { settings.saveMediaCameraTag(uri.toString(), it) }
             uri
-        }.onFailure {
-            resolver.delete(uri, null, null)
-        }.getOrNull()
+        } catch (_: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        } finally {
+            tempFile.delete()
+        }
     }
 
     fun createDngOutputUri(tag: String = "ODDSHOT_RAW"): Uri? {
@@ -100,9 +110,19 @@ class MediaRepository(
             put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/OddShot/RAW")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         }
         return runCatching { resolver.insert(collection, values) }.getOrNull()
+    }
+
+    fun finalizeDngOutputUri(uri: Uri) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                context.contentResolver.update(uri, done, null, null)
+            }
+        }
     }
 
     fun createVideoFile(): File {
@@ -113,44 +133,68 @@ class MediaRepository(
     }
 
     fun publishVideoToGallery(file: File, cameraLabel: String): Uri? {
-        if (!file.exists() || file.length() == 0L) return null
+        if (!file.exists() || file.length() == 0L) {
+            file.delete()
+            return null
+        }
         val resolver = context.contentResolver
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         } else {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         }
+
+        // Extract video metadata so gallery apps display accurate duration & resolution
+        var vw = 0
+        var vh = 0
+        var durationMs = 0L
+        runCatching {
+            val mmr = MediaMetadataRetriever()
+            mmr.setDataSource(file.absolutePath)
+            vw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            vh = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            mmr.release()
+        }
+
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             put(MediaStore.Video.Media.DATE_TAKEN, System.currentTimeMillis())
+            if (vw > 0) put(MediaStore.Video.Media.WIDTH, vw)
+            if (vh > 0) put(MediaStore.Video.Media.HEIGHT, vh)
+            if (durationMs > 0) put(MediaStore.Video.Media.DURATION, durationMs)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/OddShot")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
         }
-        val uri = resolver.insert(collection, values) ?: return null
-        return runCatching {
+        val uri = resolver.insert(collection, values) ?: run {
+            file.delete()
+            return null
+        }
+        return try {
             resolver.openOutputStream(uri)?.use { out ->
                 file.inputStream().use { inp -> inp.copyTo(out) }
-            }
+            } ?: error("Cannot open video output stream")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
                 resolver.update(uri, done, null, null)
             }
             settings.saveMediaCameraTag(uri.toString(), cameraLabel)
-            file.delete()
             uri
-        }.onFailure {
-            resolver.delete(uri, null, null)
-        }.getOrNull()
+        } catch (_: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        } finally {
+            file.delete()
+        }
     }
 
     fun loadOddShotMedia(): List<PhotoItem> {
         val items = mutableListOf<PhotoItem>()
         val favs = settings.favoriteMediaUris.value
 
-        // Query OddShot images (including DNG)
         runCatching {
             val projection = arrayOf(
                 MediaStore.Images.Media._ID,
@@ -209,7 +253,6 @@ class MediaRepository(
             }
         }
 
-        // Query OddShot videos
         runCatching {
             val projection = arrayOf(
                 MediaStore.Video.Media._ID,
@@ -268,20 +311,44 @@ class MediaRepository(
     }
 
     fun deleteMedia(uri: Uri): Boolean = runCatching {
-        context.contentResolver.delete(uri, null, null) > 0
+        val deleted = context.contentResolver.delete(uri, null, null) > 0
+        if (deleted) settings.cleanupMediaMetadata(uri.toString())
+        deleted
     }.getOrDefault(false)
 
+    /**
+     * Decodes a bitmap safely with downsampling AND applies all EXIF orientation/flip tags.
+     */
     fun decodeBitmap(uri: Uri, maxEdge: Int = 2048): Bitmap? = runCatching {
+        val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
+            ExifInterface(stream).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        } ?: ExifInterface.ORIENTATION_NORMAL
+
         val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, optsBounds)
         }
+        if (optsBounds.outWidth <= 0 || optsBounds.outHeight <= 0) return null
+
         val maxDim = maxOf(optsBounds.outWidth, optsBounds.outHeight)
         var sample = 1
         while (maxDim / sample > maxEdge) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        context.contentResolver.openInputStream(uri)?.use {
+        val decoded = context.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, opts)
-        }
+        } ?: return null
+
+        ExifHelper.applyExifOrientation(decoded, orientation)
+    }.getOrNull()
+
+    fun loadVideoThumbnail(uri: Uri): Bitmap? = runCatching {
+        val mmr = MediaMetadataRetriever()
+        mmr.setDataSource(context, uri)
+        val frame = mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        mmr.release()
+        frame
     }.getOrNull()
 }

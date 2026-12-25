@@ -6,8 +6,10 @@ import com.oddshot.camera.model.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 class SettingsRepository(context: Context) {
     private val prefs: SharedPreferences =
@@ -35,9 +37,29 @@ class SettingsRepository(context: Context) {
     val copiedRecipe: StateFlow<EditRecipe?> = _copiedRecipe.asStateFlow()
 
     fun updatePreferences(transform: (AppPreferences) -> AppPreferences) {
-        val updated = transform(_preferences.value)
-        _preferences.value = updated
-        savePreferences(updated)
+        var next: AppPreferences? = null
+        _preferences.update { cur ->
+            val u = transform(cur)
+            next = u
+            u
+        }
+        next?.let { savePreferences(it) }
+    }
+
+    fun nextRollFrameNumber(): Int {
+        var assigned = 1
+        updatePreferences { p ->
+            assigned = p.rollFrameCounter.coerceIn(1, 36)
+            val nextNum = if (assigned >= 36) 1 else assigned + 1
+            p.copy(rollFrameCounter = nextNum)
+        }
+        return assigned
+    }
+
+    fun resetAllPreferences() {
+        val fresh = AppPreferences(onboardingCompleted = true)
+        _preferences.value = fresh
+        savePreferences(fresh)
     }
 
     fun setActiveSkin(skin: CameraBodySkin) {
@@ -46,27 +68,49 @@ class SettingsRepository(context: Context) {
     }
 
     fun saveCustomSkin(skin: CameraBodySkin) {
-        val list = _savedSkins.value.toMutableList()
-        val idx = list.indexOfFirst { it.id == skin.id }
-        if (idx >= 0) list[idx] = skin else list.add(0, skin)
-        _savedSkins.value = list
+        // Never duplicate built-in studio presets into saved custom skins list
+        if (CameraBodySkin.PRESETS.any { it.id == skin.id }) return
+        _savedSkins.update { cur ->
+            val list = cur.toMutableList()
+            val idx = list.indexOfFirst { it.id == skin.id }
+            if (idx >= 0) list[idx] = skin else list.add(0, skin)
+            persistSavedSkins(list)
+            list
+        }
+    }
+
+    fun deleteCustomSkin(id: String) {
+        _savedSkins.update { cur ->
+            val list = cur.filterNot { it.id == id }
+            persistSavedSkins(list)
+            list
+        }
+    }
+
+    private fun persistSavedSkins(list: List<CameraBodySkin>) {
         val arr = JSONArray()
         list.forEach { arr.put(it.toJson()) }
         prefs.edit().putString(KEY_SAVED_SKINS, arr.toString()).apply()
     }
 
     fun addLut(meta: LutMetadata) {
-        val list = _luts.value.toMutableList()
-        list.removeAll { it.id == meta.id }
-        list.add(0, meta)
-        _luts.value = list
-        persistLuts(list)
+        _luts.update { cur ->
+            val list = cur.toMutableList()
+            list.removeAll { it.id == meta.id }
+            list.add(0, meta)
+            persistLuts(list)
+            list
+        }
     }
 
     fun removeLut(id: String) {
-        val list = _luts.value.filterNot { it.id == id }
-        _luts.value = list
-        persistLuts(list)
+        val target = _luts.value.firstOrNull { it.id == id }
+        target?.let { runCatching { File(it.filePath).delete() } }
+        _luts.update { cur ->
+            val list = cur.filterNot { it.id == id }
+            persistLuts(list)
+            list
+        }
         if (_preferences.value.activeLutId == id) {
             updatePreferences { it.copy(activeLutId = null) }
         }
@@ -75,25 +119,25 @@ class SettingsRepository(context: Context) {
     fun savePreset(name: String, recipe: EditRecipe) {
         val preset = NamedPreset(
             id = "preset_${System.currentTimeMillis()}",
-            name = name.ifBlank { "Untitled Preset" },
+            name = name.trim().ifBlank { "Untitled Preset" },
             recipe = recipe
         )
-        val list = listOf(preset) + _presets.value
-        _presets.value = list
-        val arr = JSONArray()
-        list.forEach { p ->
-            arr.put(JSONObject().apply {
-                put("id", p.id)
-                put("name", p.name)
-                put("recipe", p.recipe.toJson())
-            })
+        _presets.update { cur ->
+            val list = listOf(preset) + cur
+            persistPresets(list)
+            list
         }
-        prefs.edit().putString(KEY_PRESETS, arr.toString()).apply()
     }
 
     fun deletePreset(id: String) {
-        val list = _presets.value.filterNot { it.id == id }
-        _presets.value = list
+        _presets.update { cur ->
+            val list = cur.filterNot { it.id == id }
+            persistPresets(list)
+            list
+        }
+    }
+
+    private fun persistPresets(list: List<NamedPreset>) {
         val arr = JSONArray()
         list.forEach { p ->
             arr.put(JSONObject().apply {
@@ -110,10 +154,12 @@ class SettingsRepository(context: Context) {
     }
 
     fun toggleFavoriteMedia(uriString: String) {
-        val set = _favoriteMediaUris.value.toMutableSet()
-        if (!set.add(uriString)) set.remove(uriString)
-        _favoriteMediaUris.value = set
-        prefs.edit().putStringSet(KEY_FAV_MEDIA, set).apply()
+        _favoriteMediaUris.update { cur ->
+            val set = cur.toMutableSet()
+            if (!set.add(uriString)) set.remove(uriString)
+            prefs.edit().putStringSet(KEY_FAV_MEDIA, set).apply()
+            set
+        }
     }
 
     fun saveRecipeForMedia(mediaKey: String, recipe: EditRecipe) {
@@ -136,15 +182,31 @@ class SettingsRepository(context: Context) {
 
     fun getOriginalPairUri(styledKey: String): String? = prefs.getString("orig_$styledKey", null)
 
+    fun cleanupMediaMetadata(mediaKey: String) {
+        prefs.edit()
+            .remove("recipe_$mediaKey")
+            .remove("camtag_$mediaKey")
+            .remove("orig_$mediaKey")
+            .apply()
+        _favoriteMediaUris.update { cur ->
+            val set = cur - mediaKey
+            prefs.edit().putStringSet(KEY_FAV_MEDIA, set).apply()
+            set
+        }
+    }
+
     private fun savePreferences(p: AppPreferences) {
+        val orderArr = JSONArray().apply { p.cameraOrder.forEach { put(it) } }
         val json = JSONObject().apply {
             put("onboardingCompleted", p.onboardingCompleted)
             put("saveOriginalPair", p.saveOriginalPair)
             put("processingMode", p.processingMode.name)
             put("hdrLevel", p.hdrLevel.name)
+            put("jpegQuality", p.jpegQuality)
             put("soundEnabled", p.soundEnabled)
             put("hapticsEnabled", p.hapticsEnabled)
             put("volumeKeyShutter", p.volumeKeyShutter)
+            put("stabilizationEnabled", p.stabilizationEnabled)
             put("gridType", p.gridType.name)
             put("showHorizonLevel", p.showHorizonLevel)
             put("showHistogram", p.showHistogram)
@@ -153,7 +215,13 @@ class SettingsRepository(context: Context) {
             put("peakingColor", p.peakingColor.name)
             put("zebraThreshold", p.zebraThreshold.toDouble())
             put("dateStampFormat", p.dateStampFormat.name)
+            put("dateStampOverride", p.dateStampOverride)
+            put("dateStampSource", p.dateStampSource.name)
             put("borderStyle", p.borderStyle.name)
+            put("borderOverride", p.borderOverride)
+            put("dustScratchesEnabled", p.dustScratchesEnabled)
+            put("randomLightLeak", p.randomLightLeak)
+            put("removeGrain", p.removeGrain)
             put("mirrorFrontCamera", p.mirrorFrontCamera)
             put("primaryDialAssignment", p.primaryDialAssignment.name)
             put("shutterWheelAssignment", p.shutterWheelAssignment.name)
@@ -168,6 +236,8 @@ class SettingsRepository(context: Context) {
             put("flashMode", p.flashMode.name)
             put("selfTimer", p.selfTimer.name)
             put("videoExposureLock", p.videoExposureLock)
+            put("rollFrameCounter", p.rollFrameCounter)
+            put("cameraOrder", orderArr)
         }
         prefs.edit()
             .putString(KEY_PREFS, json.toString())
@@ -182,14 +252,20 @@ class SettingsRepository(context: Context) {
         val favs = prefs.getStringSet(KEY_FAV_CAMS, null)
             ?: setOf("super_raw", "cpm35", "fxn_r", "ccd_r", "inst_sq")
         val hidden = prefs.getStringSet(KEY_HIDDEN_CAMS, null) ?: emptySet()
+        val orderArr = j.optJSONArray("cameraOrder")
+        val orderList = if (orderArr != null) {
+            List(orderArr.length()) { orderArr.optString(it) }.filter { it.isNotEmpty() }
+        } else emptyList()
         AppPreferences(
             onboardingCompleted = j.optBoolean("onboardingCompleted", false),
             saveOriginalPair = j.optBoolean("saveOriginalPair", false),
             processingMode = enumOr(j.optString("processingMode"), ProcessingMode.SUPER_RAW),
             hdrLevel = enumOr(j.optString("hdrLevel"), HdrLevel.LOW),
+            jpegQuality = j.optInt("jpegQuality", 94).coerceIn(75, 100),
             soundEnabled = j.optBoolean("soundEnabled", true),
             hapticsEnabled = j.optBoolean("hapticsEnabled", true),
             volumeKeyShutter = j.optBoolean("volumeKeyShutter", true),
+            stabilizationEnabled = j.optBoolean("stabilizationEnabled", true),
             gridType = enumOr(j.optString("gridType"), GridType.THIRDS),
             showHorizonLevel = j.optBoolean("showHorizonLevel", true),
             showHistogram = j.optBoolean("showHistogram", false),
@@ -198,12 +274,19 @@ class SettingsRepository(context: Context) {
             peakingColor = enumOr(j.optString("peakingColor"), PeakingColor.AMBER),
             zebraThreshold = j.optDouble("zebraThreshold", 0.92).toFloat(),
             dateStampFormat = enumOr(j.optString("dateStampFormat"), DateStampFormat.OFF),
+            dateStampOverride = j.optBoolean("dateStampOverride", false),
+            dateStampSource = enumOr(j.optString("dateStampSource"), DateStampSource.CAPTURE_TIME),
             borderStyle = enumOr(j.optString("borderStyle"), BorderStyle.NONE),
+            borderOverride = j.optBoolean("borderOverride", false),
+            dustScratchesEnabled = j.optBoolean("dustScratchesEnabled", false),
+            randomLightLeak = j.optBoolean("randomLightLeak", false),
+            removeGrain = j.optBoolean("removeGrain", false),
             mirrorFrontCamera = j.optBoolean("mirrorFrontCamera", true),
             primaryDialAssignment = enumOr(j.optString("primaryDialAssignment"), DialAssignment.STYLE),
             shutterWheelAssignment = enumOr(j.optString("shutterWheelAssignment"), DialAssignment.EV),
             favoriteCameraIds = favs.toSet(),
             hiddenCameraIds = hidden.toSet(),
+            cameraOrder = orderList,
             activeCameraId = j.optString("activeCameraId", "super_raw"),
             activeProfileId = j.optString("activeProfileId", ""),
             activeLensId = j.optString("activeLensId", "none"),
@@ -214,7 +297,8 @@ class SettingsRepository(context: Context) {
             aspectRatio = enumOr(j.optString("aspectRatio"), AspectRatio.RATIO_4_3),
             flashMode = enumOr(j.optString("flashMode"), FlashMode.OFF),
             selfTimer = enumOr(j.optString("selfTimer"), SelfTimer.OFF),
-            videoExposureLock = j.optBoolean("videoExposureLock", false)
+            videoExposureLock = j.optBoolean("videoExposureLock", false),
+            rollFrameCounter = j.optInt("rollFrameCounter", 1).coerceIn(1, 36)
         )
     }.getOrDefault(AppPreferences())
 
@@ -227,6 +311,7 @@ class SettingsRepository(context: Context) {
         val raw = prefs.getString(KEY_SAVED_SKINS, null) ?: return emptyList()
         val arr = JSONArray(raw)
         List(arr.length()) { CameraBodySkin.fromJson(arr.getJSONObject(it)) }
+            .filter { s -> CameraBodySkin.PRESETS.none { it.id == s.id } }
     }.getOrDefault(emptyList())
 
     private fun loadLuts(): List<LutMetadata> = runCatching {
@@ -240,7 +325,7 @@ class SettingsRepository(context: Context) {
                 size = o.getInt("size"),
                 filePath = o.getString("filePath")
             )
-        }
+        }.filter { File(it.filePath).exists() }
     }.getOrDefault(emptyList())
 
     private fun persistLuts(list: List<LutMetadata>) {

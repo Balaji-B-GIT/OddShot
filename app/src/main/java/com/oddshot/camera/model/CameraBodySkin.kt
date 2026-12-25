@@ -131,20 +131,21 @@ data class CameraBodySkin(
                 Charsets.UTF_8
             )
             val json = JSONObject(decoded)
+            fun opaque(v: Long): Long = (v and 0x00FFFFFFL) or 0xFF000000L
             CameraBodySkin(
                 id = "shared_${System.currentTimeMillis()}",
-                name = json.optString("n", "Shared Skin"),
+                name = json.optString("n", "Shared Skin").take(24).ifBlank { "Shared Skin" },
                 subtitle = "Imported Code",
-                bodyColor = json.getLong("b"),
-                topPlateColor = json.getLong("tp"),
-                dialColor = json.getLong("d"),
-                shutterColor = json.getLong("s"),
-                lensRingColor = json.getLong("lr"),
-                gripColor = json.getLong("g"),
-                accentColor = json.getLong("a"),
-                textColor = json.optLong("t", 0xFFF4F3EF),
-                lcdBgColor = json.optLong("lb", 0xFF0A0C0E),
-                lcdTextColor = json.optLong("lt", 0xFFFFC857),
+                bodyColor = opaque(json.getLong("b")),
+                topPlateColor = opaque(json.getLong("tp")),
+                dialColor = opaque(json.getLong("d")),
+                shutterColor = opaque(json.getLong("s")),
+                lensRingColor = opaque(json.getLong("lr")),
+                gripColor = opaque(json.getLong("g")),
+                accentColor = opaque(json.getLong("a")),
+                textColor = opaque(json.optLong("t", 0xFFF4F3EF)),
+                lcdBgColor = opaque(json.optLong("lb", 0xFF0A0C0E)),
+                lcdTextColor = opaque(json.optLong("lt", 0xFFFFC857)),
                 finish = runCatching {
                     SurfaceFinish.valueOf(json.optString("f", SurfaceFinish.MATTE.name))
                 }.getOrDefault(SurfaceFinish.MATTE)

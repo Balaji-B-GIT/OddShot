@@ -12,6 +12,8 @@ import java.io.InputStreamReader
 import kotlin.math.roundToInt
 
 object LutParser {
+    private const val MAX_LUT_FILE_BYTES = 25L * 1024L * 1024L // 25 MB safety cap
+    private const val MAX_GL_STRIP_WIDTH = 4096
 
     fun parse(
         input: InputStream,
@@ -93,7 +95,8 @@ object LutParser {
     }
 
     /**
-     * Copies an imported `.cube` file into app-private storage so it persists across restarts.
+     * Copies an imported `.cube` file into app-private storage, validates it,
+     * and cleans up the temp file automatically if parsing fails.
      */
     fun importToStorage(context: Context, uri: Uri, displayName: String): Result<LutMetadata> =
         runCatching {
@@ -102,19 +105,34 @@ object LutParser {
             val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             val dest = File(lutsDir, "${id}_$safeName")
 
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
-            } ?: error("Cannot open selected .cube file")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output ->
+                        val buf = ByteArray(8192)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            require(total <= MAX_LUT_FILE_BYTES) { "LUT file exceeds 25 MB limit." }
+                            output.write(buf, 0, read)
+                        }
+                    }
+                } ?: error("Cannot open selected .cube file")
 
-            val parsed = dest.inputStream().use {
-                parse(it, id, displayName.removeSuffix(".cube"), dest.absolutePath).getOrThrow()
+                val parsed = dest.inputStream().use {
+                    parse(it, id, displayName.removeSuffix(".cube"), dest.absolutePath).getOrThrow()
+                }
+                LutMetadata(
+                    id = parsed.id,
+                    name = parsed.name,
+                    size = parsed.size,
+                    filePath = dest.absolutePath
+                )
+            } catch (t: Throwable) {
+                dest.delete()
+                throw t
             }
-            LutMetadata(
-                id = parsed.id,
-                name = parsed.name,
-                size = parsed.size,
-                filePath = dest.absolutePath
-            )
         }
 
     fun loadFromMetadata(meta: LutMetadata): CubeLut3D? = runCatching {
@@ -124,20 +142,32 @@ object LutParser {
     }.getOrNull()
 
     /**
-     * Packs a 3D LUT into a 2D horizontal strip Bitmap of width (size * size) and height (size),
-     * ready for OpenGL ES 2.0 bilinear slice interpolation.
+     * Packs a 3D LUT into a GPU-safe 2D horizontal strip Bitmap (width <= 4096px).
+     * Large 64/65-point LUTs are smoothly resampled to 33-point for guaranteed GL compatibility.
      */
     fun packToStripBitmap(lut: CubeLut3D): Bitmap {
-        val n = lut.size
+        val n = if (lut.size * lut.size > MAX_GL_STRIP_WIDTH) 33 else lut.size
         val width = n * n
         val pixels = IntArray(width * n)
+        val tmp = FloatArray(3)
+        val denom = (n - 1).coerceAtLeast(1).toFloat()
+
         for (b in 0 until n) {
+            val bf = b / denom
             for (g in 0 until n) {
+                val gf = g / denom
                 for (r in 0 until n) {
-                    val idx = ((b * n + g) * n + r) * 3
-                    val rr = (lut.data[idx].coerceIn(0f, 1f) * 255f).roundToInt()
-                    val gg = (lut.data[idx + 1].coerceIn(0f, 1f) * 255f).roundToInt()
-                    val bb = (lut.data[idx + 2].coerceIn(0f, 1f) * 255f).roundToInt()
+                    val rf = r / denom
+                    val (rrF, ggF, bbF) = if (n == lut.size) {
+                        val idx = ((b * n + g) * n + r) * 3
+                        Triple(lut.data[idx], lut.data[idx + 1], lut.data[idx + 2])
+                    } else {
+                        lut.sample(rf, gf, bf, tmp)
+                        Triple(tmp[0], tmp[1], tmp[2])
+                    }
+                    val rr = (rrF.coerceIn(0f, 1f) * 255f).roundToInt()
+                    val gg = (ggF.coerceIn(0f, 1f) * 255f).roundToInt()
+                    val bb = (bbF.coerceIn(0f, 1f) * 255f).roundToInt()
                     val x = b * n + r
                     val y = g
                     pixels[y * width + x] = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
@@ -146,4 +176,7 @@ object LutParser {
         }
         return Bitmap.createBitmap(pixels, width, n, Bitmap.Config.ARGB_8888)
     }
+
+    /** Effective GPU strip dimension (used by GLSL uniform `uLutSize`). */
+    fun gpuLutSize(lut: CubeLut3D): Int = if (lut.size * lut.size > MAX_GL_STRIP_WIDTH) 33 else lut.size
 }

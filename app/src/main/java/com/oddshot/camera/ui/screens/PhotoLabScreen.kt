@@ -1,5 +1,6 @@
 package com.oddshot.camera.ui.screens
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
@@ -16,6 +17,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,16 +42,12 @@ import com.oddshot.camera.model.*
 import com.oddshot.camera.ui.components.FilmCameraGlyph
 import com.oddshot.camera.ui.components.TactilePillButton
 import com.oddshot.camera.ui.components.TactileSlider
+import com.oddshot.camera.util.ExifHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * Non-destructive (Not Boring) Camera Photo Lab + Dazz Cam Gallery Import.
- * Features: film stocks, color profiles, 3D LUTs, exposure/HDR/tone/color/grain/halation/fade/vignette/sharpen/light-leak,
- * crop/rotate/straighten, borders, vintage date stamps, copy/paste recipe, named presets, before/after hold.
- */
 @Composable
 fun PhotoLabScreen(
     sourceUri: Uri?,
@@ -67,27 +66,52 @@ fun PhotoLabScreen(
     val scope = rememberCoroutineScope()
     val accent = Color(skin.accentColor)
     val copiedRecipe by settings.copiedRecipe.collectAsState()
+    val prefs by settings.preferences.collectAsState()
 
-    var recipe by remember(sourceUri) {
-        mutableStateOf(
-            sourceUri?.let { settings.loadRecipeForMedia(it.toString()) }
-                ?: EditRecipe(filmCameraId = settings.preferences.value.activeCameraId)
-        )
+    val initialRecipe = remember(sourceUri) {
+        sourceUri?.let { settings.loadRecipeForMedia(it.toString()) }
+            ?: EditRecipe(filmCameraId = prefs.activeCameraId)
+    }
+
+    var recipe by remember(sourceUri) { mutableStateOf(initialRecipe) }
+    var undoStack by remember(sourceUri) { mutableStateOf<List<EditRecipe>>(emptyList()) }
+    var redoStack by remember(sourceUri) { mutableStateOf<List<EditRecipe>>(emptyList()) }
+
+    fun pushRecipe(next: EditRecipe, recordHistory: Boolean = true) {
+        if (next == recipe) return
+        if (recordHistory) {
+            undoStack = (undoStack + recipe).takeLast(20)
+            redoStack = emptyList()
+        }
+        recipe = next
     }
 
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var previewSource by remember { mutableStateOf<Bitmap?>(null) }
     var processedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var sourceDateMs by remember(sourceUri) { mutableStateOf(System.currentTimeMillis()) }
     var comparingOriginal by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
-    var activeTab by remember { mutableIntStateOf(0) } // 0=Film/LUT, 1=Light/Color, 2=Texture/FX, 3=Crop/Frame
+    var lastExportedUri by remember { mutableStateOf<Uri?>(null) }
+    var activeTab by remember { mutableIntStateOf(0) } // 0=Styles, 1=Light, 2=FX, 3=Crop
     var showSavePresetDialog by remember { mutableStateOf(false) }
     var presetName by remember { mutableStateOf("") }
 
-    // Load source image safely off main thread
+    // Cache parsed 3D LUT so dragging sliders NEVER re-parses the .cube file from disk!
+    var cachedLut by remember { mutableStateOf<CubeLut3D?>(null) }
+    LaunchedEffect(recipe.lutId, luts) {
+        val id = recipe.lutId
+        cachedLut = if (id == null) null else {
+            val meta = luts.firstOrNull { it.id == id }
+            withContext(Dispatchers.IO) { meta?.let { LutParser.loadFromMetadata(it) } }
+        }
+    }
+
+    // Load source image + EXIF capture timestamp off main thread
     LaunchedEffect(sourceUri) {
         if (sourceUri != null) {
             withContext(Dispatchers.IO) {
+                val exif = ExifHelper.readExif(context, sourceUri)
                 val full = mediaRepository.decodeBitmap(sourceUri, maxEdge = 2200)
                 val thumb = full?.let { bmp ->
                     val maxEdge = 760
@@ -99,22 +123,24 @@ fun PhotoLabScreen(
                 withContext(Dispatchers.Main) {
                     originalBitmap = full
                     previewSource = thumb
+                    sourceDateMs = exif.dateTakenMs ?: System.currentTimeMillis()
                 }
             }
         }
     }
 
-    // Re-render live preview debounced off main thread
-    LaunchedEffect(previewSource, recipe, luts) {
+    val effectiveStampMs = if (prefs.dateStampSource == DateStampSource.CAPTURE_TIME) sourceDateMs else System.currentTimeMillis()
+
+    // Re-render live preview cleanly debounced off main thread
+    LaunchedEffect(previewSource, recipe, cachedLut, effectiveStampMs) {
         val src = previewSource ?: return@LaunchedEffect
-        delay(60)
+        delay(55)
         val rendered = withContext(Dispatchers.Default) {
-            val lutMeta = recipe.lutId?.let { id -> luts.firstOrNull { it.id == id } }
-            val lut = lutMeta?.let { LutParser.loadFromMetadata(it) }
             ImageProcessor.processBitmap(
                 source = src,
                 recipe = recipe,
-                lut = lut,
+                lut = cachedLut,
+                dateStampMs = effectiveStampMs,
                 maxOutputEdge = 760
             )
         }
@@ -128,33 +154,52 @@ fun PhotoLabScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Header bar
+        // Header bar with Undo / Redo / Import / Copy / Paste / Export
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.Close, "Close", tint = Color.White)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.Close, "Close", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
-                Text(
-                    "PHOTO LAB",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color.White,
-                    letterSpacing = 1.6.sp
-                )
+                Text("LAB", fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.Black, color = Color.White, letterSpacing = 1.4.sp)
+                IconButton(
+                    enabled = undoStack.isNotEmpty(),
+                    onClick = {
+                        val prev = undoStack.last()
+                        undoStack = undoStack.dropLast(1)
+                        redoStack = redoStack + recipe
+                        recipe = prev
+                        onTick()
+                    },
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Undo, "Undo", tint = if (undoStack.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.25f), modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    enabled = redoStack.isNotEmpty(),
+                    onClick = {
+                        val next = redoStack.last()
+                        redoStack = redoStack.dropLast(1)
+                        undoStack = undoStack + recipe
+                        recipe = next
+                        onTick()
+                    },
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Redo, "Redo", tint = if (redoStack.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.25f), modifier = Modifier.size(18.dp))
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = { onPickFromGallery(); onTick() },
-                    modifier = Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))
+                    modifier = Modifier.size(30.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))
                 ) {
-                    Icon(Icons.Rounded.AddPhotoAlternate, "Import", tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.AddPhotoAlternate, "Import", tint = Color.White, modifier = Modifier.size(16.dp))
                 }
                 IconButton(
                     onClick = {
@@ -162,20 +207,31 @@ fun PhotoLabScreen(
                         Toast.makeText(context, "Recipe copied!", Toast.LENGTH_SHORT).show()
                         onTick()
                     },
-                    modifier = Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))
+                    modifier = Modifier.size(30.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, "Copy", tint = Color.White, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.ContentCopy, "Copy", tint = Color.White, modifier = Modifier.size(14.dp))
                 }
                 if (copiedRecipe != null) {
                     IconButton(
-                        onClick = {
-                            recipe = copiedRecipe!!
-                            Toast.makeText(context, "Recipe pasted!", Toast.LENGTH_SHORT).show()
-                            onTick()
-                        },
-                        modifier = Modifier.size(34.dp).clip(CircleShape).background(accent.copy(alpha = 0.22f))
+                        onClick = { pushRecipe(copiedRecipe!!); Toast.makeText(context, "Recipe pasted!", Toast.LENGTH_SHORT).show(); onTick() },
+                        modifier = Modifier.size(30.dp).clip(CircleShape).background(accent.copy(alpha = 0.22f))
                     ) {
-                        Icon(Icons.Rounded.ContentPaste, "Paste", tint = accent, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.ContentPaste, "Paste", tint = accent, modifier = Modifier.size(14.dp))
+                    }
+                }
+                lastExportedUri?.let { expUri ->
+                    IconButton(
+                        onClick = {
+                            val i = Intent(Intent.ACTION_SEND).apply {
+                                type = "image/jpeg"
+                                putExtra(Intent.EXTRA_STREAM, expUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(i, "Share Photo"))
+                        },
+                        modifier = Modifier.size(30.dp).clip(CircleShape).background(Color(0x3334D399))
+                    ) {
+                        Icon(Icons.Rounded.Share, "Share", tint = Color(0xFF34D399), modifier = Modifier.size(14.dp))
                     }
                 }
                 TactilePillButton(
@@ -183,32 +239,31 @@ fun PhotoLabScreen(
                     active = originalBitmap != null && !isExporting,
                     skin = skin,
                     onClick = {
+                        if (isExporting) return@TactilePillButton
                         val full = originalBitmap ?: return@TactilePillButton
                         isExporting = true
                         scope.launch {
                             val outUri = withContext(Dispatchers.Default) {
-                                val lutMeta = recipe.lutId?.let { id -> luts.firstOrNull { it.id == id } }
-                                val lut = lutMeta?.let { LutParser.loadFromMetadata(it) }
                                 val finalBmp = ImageProcessor.processBitmap(
                                     source = full,
                                     recipe = recipe,
-                                    lut = lut,
+                                    lut = cachedLut,
+                                    dateStampMs = effectiveStampMs,
                                     maxOutputEdge = 2400
                                 )
                                 val saved = mediaRepository.saveJpeg(
                                     bitmap = finalBmp,
                                     tag = "ODDSHOT_LAB",
-                                    quality = 95,
+                                    quality = prefs.jpegQuality,
                                     cameraLabel = FilmCameraCatalog.byId(recipe.filmCameraId).code
                                 )
-                                if (saved != null) {
-                                    settings.saveRecipeForMedia(saved.toString(), recipe)
-                                }
+                                if (saved != null) settings.saveRecipeForMedia(saved.toString(), recipe)
                                 finalBmp.recycle()
                                 saved
                             }
                             isExporting = false
                             if (outUri != null) {
+                                lastExportedUri = outUri
                                 Toast.makeText(context, "Exported to DCIM/OddShot!", Toast.LENGTH_SHORT).show()
                                 onExported(outUri)
                             } else {
@@ -216,7 +271,7 @@ fun PhotoLabScreen(
                             }
                         }
                     },
-                    height = 34.dp
+                    height = 30.dp
                 )
             }
         }
@@ -226,7 +281,7 @@ fun PhotoLabScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .padding(horizontal = 14.dp, vertical = 4.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color(0xFF131218))
                 .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
@@ -281,15 +336,15 @@ fun PhotoLabScreen(
             }
         }
 
-        // Bottom non-destructive control deck
+        // Responsive bottom control deck
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(310.dp)
+                .fillMaxHeight(0.42f)
                 .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                 .background(Color(0xFF14131B))
                 .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("STYLES", "LIGHT", "FX", "CROP").forEachIndexed { idx, title ->
@@ -298,7 +353,7 @@ fun PhotoLabScreen(
                         active = activeTab == idx,
                         skin = skin,
                         onClick = { activeTab = idx; onTick() },
-                        height = 30.dp,
+                        height = 28.dp,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -309,54 +364,79 @@ fun PhotoLabScreen(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
                 when (activeTab) {
                     0 -> {
-                        // Saved presets row
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("PRESETS", fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.5f))
-                            Text(
-                                "+ SAVE AS PRESET",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Black,
-                                color = accent,
-                                modifier = Modifier.clickable { showSavePresetDialog = true; onTick() }
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    "RESET ALL",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFFF6B6B),
+                                    modifier = Modifier.clickable { pushRecipe(EditRecipe()); onTick() }
+                                )
+                                Text(
+                                    "+ SAVE PRESET",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = accent,
+                                    modifier = Modifier.clickable { showSavePresetDialog = true; onTick() }
+                                )
+                            }
                         }
                         if (presets.isNotEmpty()) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(presets) { p ->
-                                    TactilePillButton(
-                                        text = p.name.uppercase(),
-                                        active = false,
-                                        skin = skin,
-                                        onClick = { recipe = p.recipe; onTick() },
-                                        height = 28.dp
-                                    )
+                                items(presets, key = { it.id }) { p ->
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF23222D))
+                                            .clickable { pushRecipe(p.recipe); onTick() }
+                                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(p.name.uppercase(), fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            "Delete Preset",
+                                            tint = Color.White.copy(alpha = 0.5f),
+                                            modifier = Modifier.size(14.dp).clickable { settings.deletePreset(p.id); onTick() }
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        // Film stock selector
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(FilmCameraCatalog.ALL.filter { !it.isVideoCamera }) { cam ->
                                 val sel = recipe.filmCameraId == cam.id
                                 Column(
                                     modifier = Modifier
-                                        .width(74.dp)
+                                        .width(72.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (sel) Color(cam.accentHex).copy(alpha = 0.22f) else Color(0xFF1D1C24))
                                         .border(if (sel) 1.5.dp else 1.dp, if (sel) Color(cam.accentHex) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
                                         .clickable {
-                                            recipe = recipe.copy(
-                                                filmCameraId = cam.id,
-                                                profileId = cam.profiles.firstOrNull()?.id ?: ""
+                                            // Reset stock-specific manual overrides so new camera look applies cleanly
+                                            pushRecipe(
+                                                recipe.copy(
+                                                    filmCameraId = cam.id,
+                                                    profileId = cam.profiles.firstOrNull()?.id ?: "",
+                                                    grain = -1f,
+                                                    halation = -1f,
+                                                    vignette = -1f,
+                                                    lightLeak = -1f
+                                                )
                                             )
                                             onTick()
                                         }
@@ -382,7 +462,7 @@ fun PhotoLabScreen(
                                         text = prof.label,
                                         active = recipe.profileId == prof.id,
                                         skin = skin,
-                                        onClick = { recipe = recipe.copy(profileId = prof.id); onTick() },
+                                        onClick = { pushRecipe(recipe.copy(profileId = prof.id)); onTick() },
                                         height = 26.dp
                                     )
                                 }
@@ -398,38 +478,20 @@ fun PhotoLabScreen(
                             onTick = onTick
                         )
 
-                        // LUT quick strip
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("3D .CUBE LUT", fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.5f))
-                            Text(
-                                "+ IMPORT",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Black,
-                                color = accent,
-                                modifier = Modifier.clickable { onImportLutClick(); onTick() }
-                            )
+                            Text("+ IMPORT", fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Black, color = accent, modifier = Modifier.clickable { onImportLutClick(); onTick() })
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             item {
-                                TactilePillButton(
-                                    text = "NONE",
-                                    active = recipe.lutId == null,
-                                    skin = skin,
-                                    onClick = { recipe = recipe.copy(lutId = null); onTick() },
-                                    height = 28.dp
-                                )
+                                TactilePillButton(text = "NONE", active = recipe.lutId == null, skin = skin, onClick = { pushRecipe(recipe.copy(lutId = null)); onTick() }, height = 28.dp)
                             }
-                            items(luts) { lut ->
+                            items(luts, key = { it.id }) { lut ->
                                 TactilePillButton(
                                     text = lut.name.take(12).uppercase(),
                                     active = recipe.lutId == lut.id,
                                     skin = skin,
-                                    onClick = { recipe = recipe.copy(lutId = lut.id); onTick() },
+                                    onClick = { pushRecipe(recipe.copy(lutId = lut.id)); onTick() },
                                     height = 28.dp
                                 )
                             }
@@ -504,14 +566,30 @@ fun PhotoLabScreen(
                     }
 
                     2 -> {
-                        val grainVal = if (recipe.grain >= 0f) recipe.grain else FilmCameraCatalog.byId(recipe.filmCameraId).grain
+                        val grainVal = if (recipe.removeGrain) 0f else if (recipe.grain >= 0f) recipe.grain else FilmCameraCatalog.byId(recipe.filmCameraId).grain
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TactilePillButton(
+                                text = if (recipe.removeGrain) "GRAIN REMOVED" else "REMOVE GRAIN",
+                                active = recipe.removeGrain,
+                                skin = skin,
+                                onClick = { pushRecipe(recipe.copy(removeGrain = !recipe.removeGrain)); onTick() },
+                                height = 28.dp
+                            )
+                            TactilePillButton(
+                                text = "SHUFFLE LEAK",
+                                active = false,
+                                skin = skin,
+                                onClick = { pushRecipe(recipe.copy(leakSeed = recipe.leakSeed + 1, lightLeak = (if (recipe.lightLeak > 0f) recipe.lightLeak else 0.35f))); onTick() },
+                                height = 28.dp
+                            )
+                        }
                         TactileSlider(
                             value = grainVal,
                             valueRange = 0f..0.65f,
                             label = "Natural Film Grain",
-                            valueText = "${(grainVal * 150).toInt()}%",
+                            valueText = "${((grainVal / 0.65f) * 100).toInt()}%",
                             accentColor = accent,
-                            onValueChange = { recipe = recipe.copy(grain = it) },
+                            onValueChange = { recipe = recipe.copy(grain = it, removeGrain = false) },
                             onTick = onTick
                         )
                         val halVal = if (recipe.halation >= 0f) recipe.halation else FilmCameraCatalog.byId(recipe.filmCameraId).halation
@@ -519,7 +597,7 @@ fun PhotoLabScreen(
                             value = halVal,
                             valueRange = 0f..0.8f,
                             label = "Halation Bloom",
-                            valueText = "${(halVal * 125).toInt()}%",
+                            valueText = "${((halVal / 0.8f) * 100).toInt()}%",
                             accentColor = accent,
                             onValueChange = { recipe = recipe.copy(halation = it) },
                             onTick = onTick
@@ -528,7 +606,7 @@ fun PhotoLabScreen(
                             value = recipe.fade,
                             valueRange = 0f..0.38f,
                             label = "Lifted Blacks (Fade)",
-                            valueText = "${(recipe.fade * 260).toInt()}%",
+                            valueText = "${((recipe.fade / 0.38f) * 100).toInt()}%",
                             accentColor = accent,
                             onValueChange = { recipe = recipe.copy(fade = it) },
                             onTick = onTick
@@ -538,25 +616,35 @@ fun PhotoLabScreen(
                             value = vigVal,
                             valueRange = 0f..0.85f,
                             label = "Vignette",
-                            valueText = "${(vigVal * 115).toInt()}%",
+                            valueText = "${((vigVal / 0.85f) * 100).toInt()}%",
                             accentColor = accent,
                             onValueChange = { recipe = recipe.copy(vignette = it) },
                             onTick = onTick
                         )
+                        val leakVal = if (recipe.lightLeak >= 0f) recipe.lightLeak else FilmCameraCatalog.byId(recipe.filmCameraId).lightLeakStrength
                         TactileSlider(
-                            value = recipe.lightLeak,
+                            value = leakVal,
                             valueRange = 0f..0.8f,
                             label = "Light Leak",
-                            valueText = "${(recipe.lightLeak * 125).toInt()}%",
+                            valueText = "${((leakVal / 0.8f) * 100).toInt()}%",
                             accentColor = accent,
                             onValueChange = { recipe = recipe.copy(lightLeak = it) },
+                            onTick = onTick
+                        )
+                        TactileSlider(
+                            value = recipe.dustScratches,
+                            valueRange = 0f..1f,
+                            label = "Dust & Hairlines",
+                            valueText = "${(recipe.dustScratches * 100).toInt()}%",
+                            accentColor = accent,
+                            onValueChange = { recipe = recipe.copy(dustScratches = it) },
                             onTick = onTick
                         )
                         TactileSlider(
                             value = recipe.sharpen,
                             valueRange = 0f..0.6f,
                             label = "Sharpen",
-                            valueText = "${(recipe.sharpen * 165).toInt()}%",
+                            valueText = "${((recipe.sharpen / 0.6f) * 100).toInt()}%",
                             accentColor = accent,
                             onValueChange = { recipe = recipe.copy(sharpen = it) },
                             onTick = onTick
@@ -568,7 +656,7 @@ fun PhotoLabScreen(
                                     text = lens.code,
                                     active = recipe.lensType == lens.type,
                                     skin = skin,
-                                    onClick = { recipe = recipe.copy(lensType = lens.type); onTick() },
+                                    onClick = { pushRecipe(recipe.copy(lensType = lens.type)); onTick() },
                                     height = 28.dp
                                 )
                             }
@@ -582,14 +670,14 @@ fun PhotoLabScreen(
                                 text = "↻ ROTATE 90°",
                                 active = false,
                                 skin = skin,
-                                onClick = { recipe = recipe.copy(quarterTurns = (recipe.quarterTurns + 1) % 4); onTick() },
+                                onClick = { pushRecipe(recipe.copy(quarterTurns = (recipe.quarterTurns + 1) % 4)); onTick() },
                                 height = 28.dp
                             )
                         }
                         TactileSlider(
                             value = recipe.rotationDegrees,
                             valueRange = -25f..25f,
-                            label = "Horizon Straighten",
+                            label = "Horizon Straighten (Auto-Crop)",
                             valueText = String.format("%+.1f°", recipe.rotationDegrees),
                             accentColor = accent,
                             onValueChange = { recipe = recipe.copy(rotationDegrees = it) },
@@ -598,44 +686,26 @@ fun PhotoLabScreen(
                         Text("CROP ASPECT RATIO", fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.5f))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             item {
-                                TactilePillButton(
-                                    text = "ORIGINAL",
-                                    active = recipe.cropRatio == null,
-                                    skin = skin,
-                                    onClick = { recipe = recipe.copy(cropRatio = null); onTick() },
-                                    height = 28.dp
-                                )
+                                TactilePillButton(text = "ORIGINAL", active = recipe.cropRatio == null, skin = skin, onClick = { pushRecipe(recipe.copy(cropRatio = null)); onTick() }, height = 28.dp)
                             }
                             items(AspectRatio.entries) { ar ->
-                                TactilePillButton(
-                                    text = ar.label,
-                                    active = recipe.cropRatio == ar,
-                                    skin = skin,
-                                    onClick = { recipe = recipe.copy(cropRatio = ar); onTick() },
-                                    height = 28.dp
-                                )
+                                TactilePillButton(text = ar.label, active = recipe.cropRatio == ar, skin = skin, onClick = { pushRecipe(recipe.copy(cropRatio = ar)); onTick() }, height = 28.dp)
                             }
                         }
                         Text("FRAME BORDER", fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.5f))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(BorderStyle.entries) { bs ->
-                                TactilePillButton(
-                                    text = bs.label.uppercase(),
-                                    active = recipe.borderStyle == bs,
-                                    skin = skin,
-                                    onClick = { recipe = recipe.copy(borderStyle = bs); onTick() },
-                                    height = 28.dp
-                                )
+                                TactilePillButton(text = bs.label.uppercase(), active = recipe.borderStyle == bs, skin = skin, onClick = { pushRecipe(recipe.copy(borderStyle = bs)); onTick() }, height = 28.dp)
                             }
                         }
-                        Text("LED DATE STAMP", fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.5f))
+                        Text("LED DATE STAMP (${prefs.dateStampSource.label.uppercase()})", fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.5f))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(DateStampFormat.entries) { fmt ->
                                 TactilePillButton(
-                                    text = fmt.label,
+                                    text = fmt.previewLabel(effectiveStampMs),
                                     active = recipe.dateStampFormat == fmt,
                                     skin = skin,
-                                    onClick = { recipe = recipe.copy(dateStampFormat = fmt); onTick() },
+                                    onClick = { pushRecipe(recipe.copy(dateStampFormat = fmt)); onTick() },
                                     height = 28.dp
                                 )
                             }

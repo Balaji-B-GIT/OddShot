@@ -31,6 +31,8 @@ data class FilmShaderUniforms(
     val chromaticAberration: Float = 0f,
     val lightLeak: Float = 0f,
     val lightLeakHue: Float = 0.06f,
+    val leakSeed: Float = 0f,
+    val dust: Float = 0f,
     val scanlines: Float = 0f,
     val gateWeave: Float = 0f,
     val filmIntensity: Float = 1.0f,
@@ -47,8 +49,9 @@ data class FilmShaderUniforms(
     val flashGelR: Float = 1f,
     val flashGelG: Float = 1f,
     val flashGelB: Float = 1f,
+    val flashGelStrength: Float = 0f,
     val hdrAmount: Float = 0f,
-    val isMonochrome: Boolean = false
+    val aspect: Float = 0.75f
 ) {
     companion object {
         fun fromCamera(
@@ -64,11 +67,21 @@ data class FilmShaderUniforms(
             showPeaking: Boolean = false,
             peakingColor: PeakingColor = PeakingColor.AMBER,
             doubleExpAlpha: Float = 0f,
-            evBias: Float = 0f
+            evBias: Float = 0f,
+            removeGrain: Boolean = false,
+            dust: Float = 0f,
+            leakSeed: Int = 0,
+            flashGelHex: Long = 0L,
+            aspect: Float = 0.75f
         ): FilmShaderUniforms {
             val p = profile
+            val gr = if (removeGrain) 0f else (camera.grain + (p?.grainDelta ?: 0f)).coerceIn(0f, 0.65f)
+            val gelActive = flashGelHex != 0L && (flashGelHex and 0x00FFFFFFL) != 0x00FFFFFFL
+            val gelR = if (gelActive) ((flashGelHex shr 16) and 0xFF) / 255f else 1f
+            val gelG = if (gelActive) ((flashGelHex shr 8) and 0xFF) / 255f else 1f
+            val gelB = if (gelActive) (flashGelHex and 0xFF) / 255f else 1f
             return FilmShaderUniforms(
-                exposure = camera.exposure + evBias * 0.28f,
+                exposure = camera.exposure + evBias * 0.25f,
                 contrast = (camera.contrast + (p?.contrastDelta ?: 0f)).coerceIn(0.6f, 1.7f),
                 saturation = (camera.saturation + (p?.saturationDelta ?: 0f)).coerceIn(0f, 1.8f),
                 temperature = (camera.temperature + (p?.tempDelta ?: 0f)).coerceIn(-0.6f, 0.6f),
@@ -83,13 +96,15 @@ data class FilmShaderUniforms(
                 redScale = camera.redScale,
                 greenScale = camera.greenScale,
                 blueScale = camera.blueScale,
-                grain = (camera.grain + (p?.grainDelta ?: 0f)).coerceIn(0f, 0.65f),
+                grain = gr,
                 halation = camera.halation,
                 bloom = camera.bloom,
                 vignette = camera.vignette,
                 chromaticAberration = camera.chromaticAberration,
                 lightLeak = camera.lightLeakStrength,
                 lightLeakHue = camera.lightLeakHue,
+                leakSeed = (leakSeed % 17).toFloat(),
+                dust = dust.coerceIn(0f, 1f),
                 scanlines = camera.scanlines,
                 gateWeave = camera.gateWeave,
                 filmIntensity = filmIntensity.coerceIn(0f, 1f),
@@ -103,8 +118,12 @@ data class FilmShaderUniforms(
                 peakingG = peakingColor.g,
                 peakingB = peakingColor.b,
                 doubleExpAlpha = doubleExpAlpha,
+                flashGelR = gelR,
+                flashGelG = gelG,
+                flashGelB = gelB,
+                flashGelStrength = if (gelActive) 0.14f else 0f,
                 hdrAmount = hdrAmount,
-                isMonochrome = camera.isMonochrome || (camera.saturation + (p?.saturationDelta ?: 0f)) <= 0.02f
+                aspect = aspect.coerceIn(0.3f, 3.0f)
             )
         }
     }
@@ -128,13 +147,7 @@ object FilmShaderEngine {
     """
 
     /**
-     * Real-time GLSL film emulation shader:
-     * - External OES camera feed
-     * - Lens attachments: Fisheye, Starburst, Prism, ND Filter, Pro-Mist
-     * - Color science: Exposure, HDR highlight roll-off, Film S-curve contrast, Temp/Tint, Split-tone, 3D LUT
-     * - Analog texture: Organic grain, halation bloom, light leaks, radial CA, CRT scanlines, gate weave
-     * - Double-exposure live ghost overlay
-     * - Pro tools: Sobel Focus Peaking & Exposure Zebra Stripes
+     * Real-time GLSL ES 2.0 film emulation shader — matches ImageProcessor grading order 1:1.
      */
     const val FRAGMENT_SHADER_OES = """
         #extension GL_OES_EGL_image_external : require
@@ -162,6 +175,8 @@ object FilmShaderEngine {
         uniform float uChromaticAberration;
         uniform float uLightLeak;
         uniform float uLightLeakHue;
+        uniform float uLeakSeed;
+        uniform float uDust;
         uniform float uScanlines;
         uniform float uGateWeave;
         uniform float uFilmIntensity;
@@ -173,7 +188,10 @@ object FilmShaderEngine {
         uniform int uShowPeaking;
         uniform vec3 uPeakingColor;
         uniform float uDoubleExpAlpha;
+        uniform vec3 uFlashGel;
+        uniform float uFlashGelStrength;
         uniform float uHdrAmount;
+        uniform float uAspect;
 
         varying vec2 vTexCoord;
         varying vec2 vScreenUv;
@@ -209,10 +227,16 @@ object FilmShaderEngine {
 
         vec2 distortFisheye(vec2 uv) {
             vec2 p = uv * 2.0 - 1.0;
-            float r = length(p);
+            // Aspect-corrected circular barrel distortion
+            p.x *= min(uAspect, 1.0);
+            p.y /= max(uAspect, 1.0);
+            float r = max(length(p), 0.0001);
             float theta = atan(p.y, p.x);
-            float nr = pow(r, 1.38) * 1.06;
-            return vec2(cos(theta), sin(theta)) * nr * 0.5 + 0.5;
+            float nr = pow(r, 1.38) * 1.05;
+            vec2 np = vec2(cos(theta), sin(theta)) * nr;
+            np.x /= min(uAspect, 1.0);
+            np.y *= max(uAspect, 1.0);
+            return np * 0.5 + 0.5;
         }
 
         void main() {
@@ -226,10 +250,12 @@ object FilmShaderEngine {
                 uv += vec2(wx, wy);
             }
 
-            // Lens attachment coordinate warping
+            // Aspect-corrected circular Fisheye mask
             float fisheyeMask = 1.0;
-            if (uLensMode == 1) { // Fisheye
+            if (uLensMode == 1) {
                 vec2 d = screenUv * 2.0 - 1.0;
+                d.x *= min(uAspect, 1.0);
+                d.y /= max(uAspect, 1.0);
                 float rad = length(d);
                 fisheyeMask = smoothstep(1.03, 0.94, rad);
                 vec2 delta = (distortFisheye(screenUv) - screenUv);
@@ -273,10 +299,10 @@ object FilmShaderEngine {
 
             vec3 col = rawCol;
 
-            // ND filter 3-stop optical cut simulation
+            // ND filter 3-stop optical cut simulation (safe pow base >= 0.0001)
             if (uLensMode == 4) {
                 col *= 0.72;
-                col = mix(col, pow(max(col, vec3(0.0)), vec3(1.12)), 0.65);
+                col = mix(col, pow(max(col, vec3(0.0001)), vec3(1.12)), 0.65);
             }
 
             // Starburst 4-point cross specular flare
@@ -291,9 +317,10 @@ object FilmShaderEngine {
                 col += sx * flareMask * 0.55;
             }
 
-            // Double Exposure ghost overlay (live guide while framing shot 2)
+            // Double Exposure ghost overlay (flip Y because Android Bitmap origin is top-left)
             if (uDoubleExpAlpha > 0.001) {
-                vec3 prev = texture2D(uDoubleExpTex, clamp(screenUv, 0.0, 1.0)).rgb;
+                vec2 ghostUv = vec2(screenUv.x, 1.0 - screenUv.y);
+                vec3 prev = texture2D(uDoubleExpTex, clamp(ghostUv, 0.0, 1.0)).rgb;
                 vec3 screenBlend = 1.0 - (1.0 - col) * (1.0 - prev);
                 col = mix(col, screenBlend, uDoubleExpAlpha);
             }
@@ -323,6 +350,11 @@ object FilmShaderEngine {
             // Per-channel film scaling
             graded *= uChannelScale;
 
+            // Optional color flash gel ambient preview tint
+            if (uFlashGelStrength > 0.001) {
+                graded = mix(graded, graded * uFlashGel, uFlashGelStrength);
+            }
+
             // Saturation
             float gLum = luma(graded);
             graded = mix(vec3(gLum), graded, uSaturation);
@@ -332,9 +364,10 @@ object FilmShaderEngine {
             vec3 sCurve = graded * graded * (3.0 - 2.0 * graded);
             graded = mix(graded, sCurve, 0.28);
 
-            // Split toning (shadows vs highlights)
-            float sWeight = 1.0 - smoothstep(0.0, 0.55, gLum);
-            float hWeight = smoothstep(0.45, 1.0, gLum);
+            // Split toning (using post-contrast luma for accuracy)
+            float postLum = luma(graded);
+            float sWeight = 1.0 - smoothstep(0.0, 0.55, postLum);
+            float hWeight = smoothstep(0.45, 1.0, postLum);
             graded += uShadowTint * sWeight;
             graded += uHighlightTint * hWeight;
 
@@ -351,11 +384,19 @@ object FilmShaderEngine {
                 graded += vec3(1.0, 0.28, 0.08) * hMask * uHalation * 0.42;
             }
 
-            // Organic corner light leak
+            // Organic corner light leak with clamped 3-stop hue palette + random seed position
             if (uLightLeak > 0.01) {
-                float leakGrad = smoothstep(0.85, 0.0, length(screenUv - vec2(0.04, 0.18)));
-                float leakGrad2 = smoothstep(0.75, 0.0, length(screenUv - vec2(0.96, 0.88))) * 0.45;
-                vec3 leakCol = mix(vec3(1.0, 0.34, 0.08), vec3(1.0, 0.68, 0.16), uLightLeakHue * 4.0);
+                vec2 corner1 = vec2(fract(uLeakSeed * 0.37) > 0.5 ? 0.96 : 0.04, 0.14 + fract(uLeakSeed * 0.23) * 0.65);
+                vec2 corner2 = vec2(1.0 - corner1.x, 1.0 - corner1.y);
+                float leakGrad = smoothstep(0.85, 0.0, length(screenUv - corner1));
+                float leakGrad2 = smoothstep(0.75, 0.0, length(screenUv - corner2)) * 0.42;
+                vec3 warm = vec3(1.0, 0.34, 0.08);
+                vec3 amber = vec3(1.0, 0.68, 0.16);
+                vec3 magenta = vec3(1.0, 0.28, 0.64);
+                float hNorm = clamp(uLightLeakHue, 0.0, 1.0);
+                vec3 leakCol = hNorm < 0.5
+                    ? mix(warm, amber, hNorm * 2.0)
+                    : mix(amber, magenta, (hNorm - 0.5) * 2.0);
                 graded = 1.0 - (1.0 - clamp(graded, 0.0, 1.0)) * (1.0 - leakCol * (leakGrad + leakGrad2) * uLightLeak * 0.72);
             }
 
@@ -367,6 +408,19 @@ object FilmShaderEngine {
                 graded += gNoise;
             }
 
+            // Subtle analog dust specks & fine film hairlines
+            if (uDust > 0.01) {
+                float tick = floor(uTime * 3.0);
+                float dustCell = hash12(floor(screenUv * 120.0) + vec2(tick, tick * 0.37));
+                if (dustCell > 0.9965) {
+                    graded = mix(graded, vec3(0.95, 0.92, 0.86), uDust * 0.55);
+                }
+                float scratchX = abs(screenUv.x - fract(sin(tick * 12.9898) * 43758.5453));
+                if (scratchX < 0.0018 && hash12(vec2(tick, 9.1)) > 0.55) {
+                    graded = mix(graded, vec3(0.92, 0.88, 0.82), uDust * 0.25);
+                }
+            }
+
             // CRT / VHS scanlines
             if (uScanlines > 0.01) {
                 float scan = sin(screenUv.y * 540.0 + uTime * 8.0) * 0.5 + 0.5;
@@ -376,10 +430,10 @@ object FilmShaderEngine {
             // Blend film simulation intensity
             col = mix(rawCol, clamp(graded, 0.0, 1.0), uFilmIntensity);
 
-            // Apply 3D LUT on top
+            // Apply 3D LUT (same order as ImageProcessor)
             col = applyLut(col);
 
-            // Vignette
+            // Vignette (outer optical falloff last)
             if (uVignette > 0.005) {
                 float vig = smoothstep(0.92, 0.24, dist * (0.95 + uVignette * 0.55));
                 col *= mix(1.0 - uVignette * 0.85, 1.0, vig);
@@ -388,7 +442,7 @@ object FilmShaderEngine {
             // Fisheye circular optical border
             col *= fisheyeMask;
 
-            // Sobel Focus Peaking overlay (in-viewfinder tool only)
+            // Sobel Focus Peaking overlay (viewfinder-only)
             if (uShowPeaking == 1) {
                 vec2 px = uTexelSize * 1.4;
                 float lTL = luma(texture2D(uTexture, clamp(uv + vec2(-px.x, -px.y), 0.001, 0.999)).rgb);

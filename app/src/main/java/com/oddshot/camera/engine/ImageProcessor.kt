@@ -7,14 +7,13 @@ import java.util.Random
 import kotlin.math.*
 
 /**
- * High-resolution offline image pipeline matching the real-time GLSL shader:
- * - FilmCamera stock & FilmColorProfile color science
- * - Optional 3D .cube LUT trilinear interpolation
- * - Non-destructive Photo Lab EditRecipe overrides
- * - Multi-scale organic film grain, halation, light leaks, vignette, CA, lens FX
- * - Double exposure screen blending
- * - Authentic vintage borders (Inst Square Polaroid, Instant Classic, 35mm Sprocket, Gallery White, Dark, Slide)
- * - Glowing amber/orange retro LED date stamp
+ * High-resolution offline image pipeline matching FilmShaderEngine GLSL order 1:1:
+ * - Orientation-aware cropping & corner-free straighten zoom
+ * - True Half-Frame diptych stitching & aspect-matched double-exposure screen blend
+ * - Immutable row-copy chromatic aberration (zero zipper/bleed artifacts)
+ * - Bilinear circular fisheye, safe prism overlay, soft starburst flares
+ * - Film stock + profile + 3D .cube LUT + dust/scratches + randomized light leaks + rolling frame counter
+ * - Shareable visual colorway card generator for (Not Boring) Camera-style skin sharing
  */
 object ImageProcessor {
 
@@ -26,12 +25,14 @@ object ImageProcessor {
         dateStampMs: Long = System.currentTimeMillis(),
         maxOutputEdge: Int = 2400
     ): Bitmap {
-        // Step 1: Rotate / straighten / crop
+        // Step 1: Rotate / straighten (auto-zoom to hide corners) / orientation-aware crop
         var working = applyGeometry(source, recipe, maxOutputEdge)
 
-        // Step 2: Double exposure blending if present
+        // Step 2: Double exposure blending if present (center-crop second shot to match first!)
         if (doubleExposureSecond != null) {
-            working = blendDoubleExposure(working, doubleExposureSecond)
+            val blended = blendDoubleExposure(working, doubleExposureSecond)
+            if (working !== source) working.recycle()
+            working = blended
         }
 
         val camera = FilmCameraCatalog.byId(recipe.filmCameraId)
@@ -46,10 +47,15 @@ object ImageProcessor {
         val temperature = (camera.temperature + (profile?.tempDelta ?: 0f)) * filmMix + recipe.temperature * 0.45f
         val tint = (camera.tint + (profile?.tintDelta ?: 0f)) * filmMix + recipe.tint * 0.45f
         val fade = ((camera.fade + (profile?.fadeDelta ?: 0f)) * filmMix + recipe.fade).coerceIn(0f, 0.45f)
-        val grain = if (recipe.grain >= 0f) recipe.grain else (camera.grain + (profile?.grainDelta ?: 0f)).coerceIn(0f, 0.65f) * filmMix
+        val grain = when {
+            recipe.removeGrain -> 0f
+            recipe.grain >= 0f -> recipe.grain
+            else -> (camera.grain + (profile?.grainDelta ?: 0f)).coerceIn(0f, 0.65f) * filmMix
+        }
         val halation = if (recipe.halation >= 0f) recipe.halation else camera.halation * filmMix
         val vignette = if (recipe.vignette >= 0f) recipe.vignette else camera.vignette * filmMix
-        val lightLeak = if (recipe.lightLeak > 0f) recipe.lightLeak else camera.lightLeakStrength * filmMix
+        // -1f inherits film stock default; 0f genuinely turns light leak OFF
+        val lightLeak = if (recipe.lightLeak >= 0f) recipe.lightLeak else camera.lightLeakStrength * filmMix
         val hdr = recipe.hdrRecovery.coerceIn(0f, 1f)
 
         val shadowR = (camera.shadowR + (profile?.shadowTintR ?: 0f)) * filmMix
@@ -64,21 +70,29 @@ object ImageProcessor {
         val gGain = (1f - tint * 0.14f) * (1f + (camera.greenScale - 1f) * filmMix) * expMult
         val bGain = (1f - temperature * 0.26f + tint * 0.06f) * (1f + (camera.blueScale - 1f) * filmMix) * expMult
 
+        val gelActive = recipe.flashGelColor != 0L && (recipe.flashGelColor and 0x00FFFFFFL) != 0x00FFFFFFL
+        val gelR = if (gelActive) ((recipe.flashGelColor shr 16) and 0xFF) / 255f else 1f
+        val gelG = if (gelActive) ((recipe.flashGelColor shr 8) and 0xFF) / 255f else 1f
+        val gelB = if (gelActive) (recipe.flashGelColor and 0xFF) / 255f else 1f
+        val gelMix = if (gelActive) 0.14f else 0f
+
         val w = working.width
         val h = working.height
-        val pixels = IntArray(w * h)
-        working.getPixels(pixels, 0, w, 0, 0, w, h)
+        val srcPixels = IntArray(w * h)
+        working.getPixels(srcPixels, 0, w, 0, 0, w, h)
+        if (working !== source) working.recycle()
 
-        // Optional Fisheye warp on pixel buffer
-        val outPixels = if (recipe.lensType == LensType.FISHEYE) {
-            applyFisheye(pixels, w, h)
+        // Optional bilinear circular Fisheye warp
+        val basePixels = if (recipe.lensType == LensType.FISHEYE) {
+            applyFisheyeBilinear(srcPixels, w, h)
         } else {
-            pixels
+            srcPixels
         }
 
+        val outPixels = IntArray(w * h)
         val lutMix = if (lut != null) recipe.lutIntensity.coerceIn(0f, 1f) else 0f
         val lutOut = FloatArray(3)
-        val rng = Random(dateStampMs xor 0x5A17L)
+        val rng = Random(dateStampMs xor 0x5A17L xor recipe.leakSeed.toLong())
         val halfW = w * 0.5f
         val halfH = h * 0.5f
         val maxRad = sqrt(halfW * halfW + halfH * halfH).coerceAtLeast(1f)
@@ -86,10 +100,9 @@ object ImageProcessor {
         val ndCut = if (recipe.lensType == LensType.ND_FILTER) 0.78f else 1.0f
         val caStrength = camera.chromaticAberration * filmMix
 
-        // Process pixels in-place (fast, zero GC allocations per pixel)
+        // Process into separate outPixels array (prevents in-place CA scanline corruption!)
         for (y in 0 until h) {
             val rowOff = y * w
-            val ny = (y - halfH) / halfH
             val scanFactor = if (camera.scanlines > 0.01f) {
                 val s = (sin(y * 1.45) * 0.5 + 0.5).toFloat()
                 1f - camera.scanlines * 0.18f * s
@@ -97,20 +110,26 @@ object ImageProcessor {
 
             for (x in 0 until w) {
                 val idx = rowOff + x
-                val px = outPixels[idx]
+                val px = basePixels[idx]
 
-                var r = ((px shr 16) and 0xFF) / 255f
-                var g = ((px shr 8) and 0xFF) / 255f
-                var b = (px and 0xFF) / 255f
+                val rawR = ((px shr 16) and 0xFF) / 255f
+                val rawG = ((px shr 8) and 0xFF) / 255f
+                val rawB = (px and 0xFF) / 255f
 
-                // Fast radial chromatic aberration on edges
-                if (caStrength > 0.05f && (x and 1) == 0) {
+                var r = rawR
+                var g = rawG
+                var b = rawB
+
+                // Clean symmetric radial chromatic aberration reading from immutable basePixels
+                if (caStrength > 0.04f) {
                     val nx = (x - halfW) / halfW
-                    val shift = (nx * caStrength * 4.5f).toInt()
-                    val rx = (x + shift).coerceIn(0, w - 1)
-                    val bx = (x - shift).coerceIn(0, w - 1)
-                    r = ((outPixels[rowOff + rx] shr 16) and 0xFF) / 255f
-                    b = (outPixels[rowOff + bx] and 0xFF) / 255f
+                    val shift = (nx * caStrength * 4.5f).roundToInt()
+                    if (shift != 0) {
+                        val rx = (x + shift).coerceIn(0, w - 1)
+                        val bx = (x - shift).coerceIn(0, w - 1)
+                        r = ((basePixels[rowOff + rx] shr 16) and 0xFF) / 255f
+                        b = (basePixels[rowOff + bx] and 0xFF) / 255f
+                    }
                 }
 
                 r *= rGain * ndCut
@@ -127,6 +146,13 @@ object ImageProcessor {
                     b += lift - pull
                 }
 
+                // Flash gel subtle color tint
+                if (gelMix > 0f) {
+                    r = r * (1f - gelMix) + r * gelR * gelMix
+                    g = g * (1f - gelMix) + g * gelG * gelMix
+                    b = b * (1f - gelMix) + b * gelB * gelMix
+                }
+
                 // Saturation / Monochrome
                 val lum = 0.299f * r + 0.587f * g + 0.114f * b
                 if (isMono) {
@@ -141,14 +167,14 @@ object ImageProcessor {
                 r = ((r - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
                 g = ((g - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
                 b = ((b - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
-
                 r = r * 0.72f + (r * r * (3f - 2f * r)) * 0.28f
                 g = g * 0.72f + (g * g * (3f - 2f * g)) * 0.28f
                 b = b * 0.72f + (b * b * (3f - 2f * b)) * 0.28f
 
-                // Split toning
-                val sW = (1f - (lum / 0.55f).coerceIn(0f, 1f))
-                val hW = ((lum - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                // Split toning using post-contrast luminance (matches GLSL shader)
+                val postLum = 0.299f * r + 0.587f * g + 0.114f * b
+                val sW = (1f - (postLum / 0.55f).coerceIn(0f, 1f))
+                val hW = ((postLum - 0.45f) / 0.55f).coerceIn(0f, 1f)
                 r += shadowR * sW + highR * hW
                 g += shadowG * sW + highG * hW
                 b += shadowB * sW + highB * hW
@@ -160,17 +186,9 @@ object ImageProcessor {
                     b = b * (1f - fade) + fade * 0.80f
                 }
 
-                // 3D LUT trilinear grading
-                if (lut != null && lutMix > 0.001f) {
-                    lut.sample(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f), lutOut)
-                    r = r + (lutOut[0] - r) * lutMix
-                    g = g + (lutOut[1] - g) * lutMix
-                    b = b + (lutOut[2] - b) * lutMix
-                }
-
                 // Organic multi-tone grain (stronger in midtones)
                 if (grain > 0.005f) {
-                    val midMask = 1f - abs(lum - 0.5f) * 1.15f
+                    val midMask = 1f - abs(postLum - 0.5f) * 1.15f
                     val noise = (rng.nextFloat() - 0.5f) * grain * 0.48f * midMask.coerceIn(0.35f, 1.0f)
                     r += noise
                     g += noise
@@ -182,7 +200,20 @@ object ImageProcessor {
                     r *= scanFactor; g *= scanFactor; b *= scanFactor
                 }
 
-                // Vignette
+                // Blend film stock intensity vs raw
+                r = rawR + (r.coerceIn(0f, 1f) - rawR) * filmMix
+                g = rawG + (g.coerceIn(0f, 1f) - rawG) * filmMix
+                b = rawB + (b.coerceIn(0f, 1f) - rawB) * filmMix
+
+                // 3D LUT trilinear grading (after film intensity blend — matches GLSL!)
+                if (lut != null && lutMix > 0.001f) {
+                    lut.sample(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f), lutOut)
+                    r = r + (lutOut[0] - r) * lutMix
+                    g = g + (lutOut[1] - g) * lutMix
+                    b = b + (lutOut[2] - b) * lutMix
+                }
+
+                // Vignette (outer optical falloff last — matches GLSL!)
                 if (vignette > 0.005f) {
                     val dx = x - halfW
                     val dy = y - halfH
@@ -201,8 +232,6 @@ object ImageProcessor {
 
         val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         result.setPixels(outPixels, 0, w, 0, 0, w, h)
-        if (working !== source && working !== result) working.recycle()
-
         val canvas = Canvas(result)
 
         // Halation / soft focus / Pro-Mist glow pass
@@ -212,36 +241,40 @@ object ImageProcessor {
             drawGlowOverlay(canvas, result, effectiveGlow, halation > 0.08f)
         }
 
-        // Prism tri-split refraction pass
+        // Safe Prism tri-split refraction pass (uses immutable snapshot copy!)
         if (recipe.lensType == LensType.PRISM) {
             drawPrismOverlay(canvas, result)
         }
 
-        // Starburst highlight sparkle pass
+        // Soft glowing Starburst flares
         if (recipe.lensType == LensType.STARBURST) {
             drawStarburstOverlay(canvas, result)
         }
 
-        // Light leak organic screen gradient
+        // Randomized organic corner light leaks
         if (lightLeak > 0.02f) {
-            drawLightLeak(canvas, w, h, lightLeak, camera.lightLeakHue)
+            drawLightLeak(canvas, w, h, lightLeak, camera.lightLeakHue, recipe.leakSeed)
         }
 
-        // Optional simple sharpen via overlay high-contrast blend note (subtle crispness)
-        if (recipe.sharpen > 0.05f || camera.sharpen > 0.05f) {
-            // Subtle crisp luminance edge boost
-            val s = (recipe.sharpen + camera.sharpen * filmMix).coerceIn(0f, 0.5f)
-            if (s > 0.08f) applySubtleSharpen(result, s)
+        // Analog dust specks & hairline scratches
+        if (recipe.dustScratches > 0.02f) {
+            drawDustAndScratches(canvas, w, h, recipe.dustScratches, rng)
         }
 
-        // Authentic glowing orange retro LED date stamp (inside the photo edge)
+        // Optional sharpen (capped safely for performance)
+        val sharpAmt = (recipe.sharpen + camera.sharpen * filmMix).coerceIn(0f, 0.5f)
+        if (sharpAmt > 0.08f) {
+            applySubtleSharpen(result, sharpAmt)
+        }
+
+        // Authentic glowing orange retro LED date stamp
         if (recipe.dateStampFormat != DateStampFormat.OFF) {
             drawVintageDateStamp(canvas, w, h, ExifHelper.formatDateStamp(recipe.dateStampFormat, dateStampMs))
         }
 
-        // Film / Instant border compositing
+        // Film / Instant border compositing with rolling frame counter
         return if (recipe.borderStyle != BorderStyle.NONE) {
-            val framed = applyBorderFrame(result, recipe.borderStyle, camera.name)
+            val framed = applyBorderFrame(result, recipe.borderStyle, camera.name, recipe.frameNumber)
             result.recycle()
             framed
         } else {
@@ -249,33 +282,176 @@ object ImageProcessor {
         }
     }
 
+    /**
+     * Dazz Cam-inspired True Half-Frame Diptych: stitches two vertical exposures side-by-side
+     * inside a classic dark film frame with subtle frame gap and rolling counter.
+     */
+    fun stitchHalfFrameDiptych(left: Bitmap, right: Bitmap, borderStyle: BorderStyle = BorderStyle.HALF_FRAME_BORDER): Bitmap {
+        val targetH = max(left.height, right.height).coerceIn(800, 2000)
+        val targetW = (targetH * 0.68f).toInt()
+        val gap = (targetW * 0.045f).toInt().coerceAtLeast(10)
+        val pad = (targetW * 0.06f).toInt().coerceAtLeast(16)
+        val bg = if (borderStyle == BorderStyle.MINIMAL_WHITE || borderStyle == BorderStyle.POLAROID_SQUARE || borderStyle == BorderStyle.POLAROID_WIDE) {
+            Color.rgb(246, 243, 236)
+        } else {
+            Color.rgb(14, 13, 12)
+        }
+        val outW = targetW * 2 + gap + pad * 2
+        val outH = targetH + pad * 2
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(bg)
+
+        val leftCrop = centerCropTo(left, targetW, targetH)
+        val rightCrop = centerCropTo(right, targetW, targetH)
+        canvas.drawBitmap(leftCrop, pad.toFloat(), pad.toFloat(), null)
+        canvas.drawBitmap(rightCrop, (pad + targetW + gap).toFloat(), pad.toFloat(), null)
+        if (leftCrop !== left) leftCrop.recycle()
+        if (rightCrop !== right) rightCrop.recycle()
+        return out
+    }
+
+    /**
+     * Renders a crisp shareable colorway visual DNA card for sharing custom OddShot skins.
+     */
+    fun renderSkinShareCard(skin: CameraBodySkin): Bitmap {
+        val w = 1080
+        val h = 720
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.rgb(10, 10, 14))
+
+        val bodyP = Paint(Paint.ANTI_ALIAS_FLAG)
+        val accentInt = (skin.accentColor or 0xFF000000L).toInt()
+
+        // Title
+        val titleP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentInt
+            textSize = 36f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            letterSpacing = 0.2f
+        }
+        canvas.drawText("ODDSHOT COLORWAY", 64f, 92f, titleP)
+
+        val nameP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 62f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        canvas.drawText(skin.name.uppercase(), 64f, 174f, nameP)
+
+        val subP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(170, 255, 255, 255)
+            textSize = 26f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+        }
+        canvas.drawText("${skin.finish.label.uppercase()} EDITION", 64f, 222f, subP)
+
+        // Swatch DNA bar
+        val swatches = listOf(
+            "BODY" to skin.bodyColor,
+            "PLATE" to skin.topPlateColor,
+            "DIAL" to skin.dialColor,
+            "SHUTTER" to skin.shutterColor,
+            "RING" to skin.lensRingColor,
+            "GRIP" to skin.gripColor,
+            "ACCENT" to skin.accentColor
+        )
+        val swW = (w - 128f - 6 * 14f) / swatches.size
+        swatches.forEachIndexed { idx, (label, hex) ->
+            val x = 64f + idx * (swW + 14f)
+            bodyP.color = (hex or 0xFF000000L).toInt()
+            canvas.drawRoundRect(x, 290f, x + swW, 470f, 18f, 18f, bodyP)
+            val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+                color = Color.argb(70, 255, 255, 255)
+            }
+            canvas.drawRoundRect(x, 290f, x + swW, 470f, 18f, 18f, outline)
+            val lblP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(180, 255, 255, 255)
+                textSize = 19f
+                textAlign = Paint.Align.CENTER
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            }
+            canvas.drawText(label, x + swW * 0.5f, 506f, lblP)
+        }
+
+        // Share code snippet
+        val codeBoxP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(24, 23, 30) }
+        canvas.drawRoundRect(64f, 556f, w - 64f, 650f, 18f, 18f, codeBoxP)
+        val code = skin.toShareCode()
+        val codeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentInt
+            textSize = 20f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+        canvas.drawText(code.take(46) + if (code.length > 46) "…" else "", 92f, 612f, codeP)
+        return bmp
+    }
+
+    private fun centerCropTo(src: Bitmap, tw: Int, th: Int): Bitmap {
+        val scale = max(tw.toFloat() / src.width, th.toFloat() / src.height)
+        val out = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val dx = (tw - src.width * scale) * 0.5f
+        val dy = (th - src.height * scale) * 0.5f
+        val m = Matrix().apply {
+            postScale(scale, scale)
+            postTranslate(dx, dy)
+        }
+        canvas.drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
+        return out
+    }
+
     private fun applyGeometry(source: Bitmap, recipe: EditRecipe, maxEdge: Int): Bitmap {
         val totalTurns = ((recipe.quarterTurns % 4) + 4) % 4
-        val hasRotation = totalTurns != 0 || abs(recipe.rotationDegrees) > 0.05f
+        val straightenDeg = recipe.rotationDegrees.coerceIn(-45f, 45f)
         val matrix = Matrix()
         val scaleForMax = min(1f, maxEdge.toFloat() / max(source.width, source.height).toFloat())
-        if (scaleForMax < 0.999f) {
-            matrix.postScale(scaleForMax, scaleForMax)
-        }
-        val totalAngle = totalTurns * 90f + recipe.rotationDegrees
-        if (hasRotation) {
-            matrix.postRotate(totalAngle)
-        }
-        val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        if (scaleForMax < 0.999f) matrix.postScale(scaleForMax, scaleForMax)
+        if (totalTurns != 0) matrix.postRotate(totalTurns * 90f)
 
-        val ratio = recipe.cropRatio ?: return rotated
-        val targetRatio = ratio.ratio
-        val w = rotated.width
-        val h = rotated.height
+        val base = if (scaleForMax < 0.999f || totalTurns != 0) {
+            Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        } else source
+
+        // Apply straighten rotation with automatic inscribed zoom so NO black triangles appear!
+        val straightened = if (abs(straightenDeg) > 0.1f) {
+            val bw = base.width.toFloat()
+            val bh = base.height.toFloat()
+            val rad = Math.toRadians(abs(straightenDeg).toDouble())
+            val cosA = cos(rad).toFloat()
+            val sinA = sin(rad).toFloat()
+            val zoom = max(
+                (bw * cosA + bh * sinA) / bw,
+                (bw * sinA + bh * cosA) / bh
+            )
+            val m2 = Matrix().apply {
+                postTranslate(-bw * 0.5f, -bh * 0.5f)
+                postRotate(straightenDeg)
+                postScale(zoom, zoom)
+                postTranslate(bw * 0.5f, bh * 0.5f)
+            }
+            val out = Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
+            Canvas(out).drawBitmap(base, m2, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+            if (base !== source) base.recycle()
+            out
+        } else base
+
+        val ratio = recipe.cropRatio ?: return straightened
+        val targetRatio = ratio.ratioForImage(straightened.width, straightened.height)
+        val w = straightened.width
+        val h = straightened.height
         val curRatio = w.toFloat() / h.toFloat()
         val (cw, ch) = if (curRatio > targetRatio) {
             (h * targetRatio).toInt().coerceIn(1, w) to h
         } else {
             w to (w / targetRatio).toInt().coerceIn(1, h)
         }
-        if (cw == w && ch == h) return rotated
-        val cropped = Bitmap.createBitmap(rotated, (w - cw) / 2, (h - ch) / 2, cw, ch)
-        if (rotated !== source) rotated.recycle()
+        if (cw == w && ch == h) return straightened
+        val cropped = Bitmap.createBitmap(straightened, (w - cw) / 2, (h - ch) / 2, cw, ch)
+        if (straightened !== source) straightened.recycle()
         return cropped
     }
 
@@ -283,18 +459,18 @@ object ImageProcessor {
         val w = first.width
         val h = first.height
         val out = first.copy(Bitmap.Config.ARGB_8888, true)
-        val scaledSecond = Bitmap.createScaledBitmap(second, w, h, true)
+        val croppedSecond = centerCropTo(second, w, h)
         val canvas = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
             alpha = 205
         }
-        canvas.drawBitmap(scaledSecond, 0f, 0f, paint)
-        if (scaledSecond !== second) scaledSecond.recycle()
+        canvas.drawBitmap(croppedSecond, 0f, 0f, paint)
+        croppedSecond.recycle()
         return out
     }
 
-    private fun applyFisheye(src: IntArray, w: Int, h: Int): IntArray {
+    private fun applyFisheyeBilinear(src: IntArray, w: Int, h: Int): IntArray {
         val dst = IntArray(src.size)
         val cx = w * 0.5f
         val cy = h * 0.5f
@@ -307,11 +483,30 @@ object ImageProcessor {
                 if (r > 1.02f) {
                     dst[y * w + x] = Color.BLACK
                 } else {
-                    val nr = r.pow(1.42f) * 1.03f
+                    val nr = max(r, 0.0001f).pow(1.42f) * 1.03f
                     val scale = if (r > 0.0001f) nr / r else 1f
-                    val sx = (cx + dx * scale * maxR).toInt().coerceIn(0, w - 1)
-                    val sy = (cy + dy * scale * maxR).toInt().coerceIn(0, h - 1)
-                    dst[y * w + x] = src[sy * w + sx]
+                    val fx = (cx + dx * scale * maxR).coerceIn(0f, (w - 1).toFloat())
+                    val fy = (cy + dy * scale * maxR).coerceIn(0f, (h - 1).toFloat())
+                    val x0 = fx.toInt()
+                    val y0 = fy.toInt()
+                    val x1 = (x0 + 1).coerceAtMost(w - 1)
+                    val y1 = (y0 + 1).coerceAtMost(h - 1)
+                    val tx = fx - x0
+                    val ty = fy - y0
+                    val p00 = src[y0 * w + x0]
+                    val p10 = src[y0 * w + x1]
+                    val p01 = src[y1 * w + x0]
+                    val p11 = src[y1 * w + x1]
+                    fun lerpCh(shift: Int): Int {
+                        val c00 = (p00 shr shift) and 0xFF
+                        val c10 = (p10 shr shift) and 0xFF
+                        val c01 = (p01 shr shift) and 0xFF
+                        val c11 = (p11 shr shift) and 0xFF
+                        val top = c00 + (c10 - c00) * tx
+                        val bot = c01 + (c11 - c01) * tx
+                        return (top + (bot - top) * ty).toInt().coerceIn(0, 255)
+                    }
+                    dst[y * w + x] = (0xFF shl 24) or (lerpCh(16) shl 16) or (lerpCh(8) shl 8) or lerpCh(0)
                 }
             }
         }
@@ -334,22 +529,31 @@ object ImageProcessor {
     }
 
     private fun drawPrismOverlay(canvas: Canvas, bmp: Bitmap) {
+        // Safe copy prevents self-blitting corruption in Skia!
+        val snapshot = bmp.copy(Bitmap.Config.ARGB_8888, false)
         val w = bmp.width.toFloat()
         val h = bmp.height.toFloat()
         val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
             alpha = 72
             xfermode = PorterDuffXfermode(PorterDuff.Mode.LIGHTEN)
         }
-        canvas.drawBitmap(bmp, w * 0.045f, h * 0.02f, paint)
-        canvas.drawBitmap(bmp, -w * 0.038f, -h * 0.022f, paint)
+        canvas.drawBitmap(snapshot, w * 0.045f, h * 0.02f, paint)
+        canvas.drawBitmap(snapshot, -w * 0.038f, -h * 0.022f, paint)
+        snapshot.recycle()
     }
 
     private fun drawStarburstOverlay(canvas: Canvas, bmp: Bitmap) {
         val w = bmp.width
         val h = bmp.height
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            strokeWidth = max(2f, w * 0.0022f)
-            color = Color.argb(150, 255, 248, 224)
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeWidth = max(2.2f, w * 0.0028f)
+            color = Color.argb(120, 255, 248, 224)
+            maskFilter = BlurMaskFilter(max(2f, w * 0.004f), BlurMaskFilter.Blur.NORMAL)
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+        }
+        val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeWidth = max(1.2f, w * 0.0012f)
+            color = Color.argb(175, 255, 252, 240)
             xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
         }
         val step = max(24, w / 28)
@@ -360,9 +564,11 @@ object ImageProcessor {
                 val p = bmp.getPixel(x, y)
                 val lum = 0.299f * Color.red(p) + 0.587f * Color.green(p) + 0.114f * Color.blue(p)
                 if (lum > 236f) {
-                    val len = w * 0.032f
-                    canvas.drawLine(x - len, y - len, x + len, y + len, paint)
-                    canvas.drawLine(x - len, y + len, x + len, y - len, paint)
+                    val len = w * 0.036f
+                    canvas.drawLine(x - len, y - len, x + len, y + len, linePaint)
+                    canvas.drawLine(x - len, y + len, x + len, y - len, linePaint)
+                    canvas.drawLine(x - len * 0.7f, y - len * 0.7f, x + len * 0.7f, y + len * 0.7f, corePaint)
+                    canvas.drawLine(x - len * 0.7f, y + len * 0.7f, x + len * 0.7f, y - len * 0.7f, corePaint)
                 }
                 x += step
             }
@@ -370,26 +576,69 @@ object ImageProcessor {
         }
     }
 
-    private fun drawLightLeak(canvas: Canvas, w: Int, h: Int, strength: Float, hue: Float) {
+    private fun drawLightLeak(canvas: Canvas, w: Int, h: Int, strength: Float, hue: Float, seed: Int) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
         }
         val a = (strength * 175).toInt().coerceIn(0, 200)
-        val c1 = if (hue > 0.5f) Color.argb(a, 255, 90, 180) else Color.argb(a, 255, 92, 24)
-        val c2 = Color.argb((a * 0.55f).toInt(), 255, 195, 65)
+        val hClamped = hue.coerceIn(0f, 1f)
+        val c1 = when {
+            hClamped > 0.6f -> Color.argb(a, 255, 76, 170)
+            hClamped > 0.2f -> Color.argb(a, 255, 168, 42)
+            else -> Color.argb(a, 255, 86, 20)
+        }
+        val c2 = Color.argb((a * 0.52f).toInt(), 255, 200, 68)
+        val flipX = (seed % 2 == 1)
+        val cx1 = if (flipX) w * 0.96f else w * 0.04f
+        val cy1 = h * (0.14f + ((seed * 23) % 60) / 100f)
+        val cx2 = w - cx1
+        val cy2 = h - cy1
+
         paint.shader = RadialGradient(
-            w * 0.04f, h * 0.18f, max(w, h) * 0.72f,
+            cx1, cy1, max(w, h) * 0.72f,
             intArrayOf(c1, c2, Color.TRANSPARENT),
             floatArrayOf(0f, 0.35f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+
+        paint.shader = RadialGradient(
+            cx2, cy2, max(w, h) * 0.52f,
+            intArrayOf(Color.argb((a * 0.42f).toInt(), 255, 128, 40), Color.TRANSPARENT),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+    }
+
+    private fun drawDustAndScratches(canvas: Canvas, w: Int, h: Int, strength: Float, rng: Random) {
+        val speckPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((strength * 150).toInt().coerceIn(0, 180), 245, 238, 224)
+        }
+        val specks = (strength * 38).toInt().coerceIn(4, 55)
+        for (i in 0 until specks) {
+            val sx = rng.nextFloat() * w
+            val sy = rng.nextFloat() * h
+            val r = max(1f, min(w, h) * (0.0012f + rng.nextFloat() * 0.0028f))
+            canvas.drawCircle(sx, sy, r, speckPaint)
+        }
+        val scratchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((strength * 65).toInt().coerceIn(0, 90), 238, 232, 220)
+            strokeWidth = max(1f, w * 0.0012f)
+            style = Paint.Style.STROKE
+        }
+        val scratches = (strength * 3).toInt().coerceIn(0, 4)
+        for (i in 0 until scratches) {
+            val sx = rng.nextFloat() * w
+            val sy = rng.nextFloat() * h * 0.4f
+            val len = h * (0.18f + rng.nextFloat() * 0.45f)
+            canvas.drawLine(sx, sy, sx + (rng.nextFloat() - 0.5f) * 18f, sy + len, scratchPaint)
+        }
     }
 
     private fun applySubtleSharpen(bmp: Bitmap, strength: Float) {
         val w = bmp.width
         val h = bmp.height
-        if (w * h > 4_000_000) return // Keep high-res processing snappy
         val src = IntArray(w * h)
         val dst = IntArray(w * h)
         bmp.getPixels(src, 0, w, 0, 0, w, h)
@@ -444,7 +693,7 @@ object ImageProcessor {
         canvas.drawText(text, x, y, corePaint)
     }
 
-    private fun applyBorderFrame(photo: Bitmap, style: BorderStyle, cameraLabel: String): Bitmap {
+    private fun applyBorderFrame(photo: Bitmap, style: BorderStyle, cameraLabel: String, frameNumber: Int): Bitmap {
         val pw = photo.width
         val ph = photo.height
         val pad = (min(pw, ph) * 0.065f).toInt().coerceAtLeast(16)
@@ -471,7 +720,6 @@ object ImageProcessor {
         canvas.drawColor(bg)
         canvas.drawBitmap(photo, left.toFloat(), top.toFloat(), null)
 
-        // Subtle recessed inner lip shadow around instant/slide prints
         val lipPaint = Paint().apply {
             this.style = Paint.Style.STROKE
             strokeWidth = 2f
@@ -479,7 +727,6 @@ object ImageProcessor {
         }
         canvas.drawRect(left.toFloat(), top.toFloat(), (left + pw).toFloat(), (top + ph).toFloat(), lipPaint)
 
-        // 35mm film sprocket holes along top and bottom rails
         if (drawSprockets) {
             val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(242, 238, 230) }
             val railH = top
@@ -492,13 +739,13 @@ object ImageProcessor {
                 canvas.drawRoundRect(x, (top + ph) + railH * 0.26f, x + holeW, (top + ph) + railH * 0.26f + holeH, 8f, 8f, holePaint)
                 x += gap
             }
-            // Orange film edge frame counter marking
             val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(190, 240, 160, 48)
                 textSize = railH * 0.20f
                 typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             }
-            canvas.drawText("▶ 24A   ${chinText ?: "ODDSHOT"}", left.toFloat() + 12f, railH * 0.19f, edgePaint)
+            val fNum = frameNumber.coerceIn(1, 36)
+            canvas.drawText("▶ %02dA   ${chinText ?: "ODDSHOT"}".format(fNum), left.toFloat() + 12f, railH * 0.19f, edgePaint)
         } else if (!chinText.isNullOrBlank()) {
             val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(120, 48, 44, 38)

@@ -152,19 +152,27 @@ fun CameraIllustration3D(
                 size = Size(gripW, camH * 0.75f),
                 cornerRadius = CornerRadius(r)
             )
-            // Pebble/rib texture for leather or grip
-            if (skin.finish == SurfaceFinish.LEATHER || true) {
+            if (skin.finish == SurfaceFinish.LEATHER) {
                 val stripeCount = 9
                 val step = (camH * 0.58f) / stripeCount
                 for (i in 0 until stripeCount) {
                     val sy = top + camH * 0.34f + i * step
                     drawLine(
-                        color = Color.White.copy(alpha = 0.045f),
+                        color = Color.White.copy(alpha = 0.065f),
                         start = Offset(left + camW - gripW * 0.86f, sy),
                         end = Offset(left + camW - gripW * 0.18f, sy),
-                        strokeWidth = 2f
+                        strokeWidth = 2.2f
                     )
                 }
+            }
+            if (highlightPart == "GRIP") {
+                drawRoundRect(
+                    color = accent.copy(alpha = 0.8f),
+                    topLeft = Offset(left + camW - gripW, top + camH * 0.25f),
+                    size = Size(gripW, camH * 0.75f),
+                    cornerRadius = CornerRadius(r),
+                    style = Stroke(width = 3.5f)
+                )
             }
 
             // Metallic top plate fascia

@@ -1,6 +1,8 @@
 package com.oddshot.camera.util
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import com.oddshot.camera.model.DateStampFormat
@@ -15,6 +17,7 @@ data class ExifMetadata(
     val focalLength: String? = null,
     val fNumber: String? = null,
     val dateTime: String? = null,
+    val dateTakenMs: Long? = null,
     val width: Int = 0,
     val height: Int = 0,
     val orientation: Int = ExifInterface.ORIENTATION_NORMAL
@@ -32,6 +35,15 @@ object ExifHelper {
         }
     }
 
+    fun formatExposureFraction(exposureSeconds: Double): String {
+        if (exposureSeconds <= 0.0) return "0/1"
+        return if (exposureSeconds >= 0.5) {
+            "${(exposureSeconds * 10.0).toInt()}/10"
+        } else {
+            "1/${(1.0 / exposureSeconds).toInt().coerceAtLeast(1)}"
+        }
+    }
+
     fun readExif(context: Context, uri: Uri): ExifMetadata = runCatching {
         context.contentResolver.openInputStream(uri)?.use { stream ->
             val exif = ExifInterface(stream)
@@ -45,15 +57,21 @@ object ExifHelper {
                 .takeIf { it > 0 }?.let { String.format(Locale.US, "%.0fmm", it) }
             val fNum = exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0.0)
                 .takeIf { it > 0 }?.let { String.format(Locale.US, "ƒ/%.1f", it) }
+            val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+            val parsedMs = rawDate?.let { parseExifDateMs(it) }
             ExifMetadata(
                 cameraMake = exif.getAttribute(ExifInterface.TAG_SOFTWARE)
-                    ?: exif.getAttribute(ExifInterface.TAG_MODEL),
+                    ?: listOfNotNull(
+                        exif.getAttribute(ExifInterface.TAG_MAKE),
+                        exif.getAttribute(ExifInterface.TAG_MODEL)
+                    ).joinToString(" ").ifBlank { null },
                 iso = exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)?.let { "ISO $it" },
                 shutterSpeed = ss,
                 focalLength = focal,
                 fNumber = fNum,
-                dateTime = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME),
+                dateTime = rawDate,
+                dateTakenMs = parsedMs,
                 width = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0),
                 height = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0),
                 orientation = exif.getAttributeInt(
@@ -64,10 +82,47 @@ object ExifHelper {
         } ?: ExifMetadata()
     }.getOrDefault(ExifMetadata())
 
+    fun parseExifDateMs(raw: String): Long? = runCatching {
+        SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(raw)?.time
+    }.getOrNull()
+
     fun rotationDegreesFromExif(orientation: Int): Int = when (orientation) {
-        ExifInterface.ORIENTATION_ROTATE_90 -> 90
-        ExifInterface.ORIENTATION_ROTATE_180 -> 180
-        ExifInterface.ORIENTATION_ROTATE_270 -> 270
+        ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> 90
+        ExifInterface.ORIENTATION_ROTATE_180, ExifInterface.ORIENTATION_FLIP_VERTICAL -> 180
+        ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> 270
         else -> 0
+    }
+
+    fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                matrix.setRotate(180f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(-90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+            else -> return bitmap
+        }
+        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (transformed !== bitmap) bitmap.recycle()
+        return transformed
+    }
+
+    fun exifOrientationFromDegrees(degrees: Int): Int = when (((degrees % 360) + 360) % 360) {
+        90 -> ExifInterface.ORIENTATION_ROTATE_90
+        180 -> ExifInterface.ORIENTATION_ROTATE_180
+        270 -> ExifInterface.ORIENTATION_ROTATE_270
+        else -> ExifInterface.ORIENTATION_NORMAL
     }
 }

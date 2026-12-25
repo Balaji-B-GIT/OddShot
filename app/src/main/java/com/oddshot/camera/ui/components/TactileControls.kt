@@ -25,10 +25,11 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,7 +45,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Recessed dark OLED LCD telemetry strip displaying live ISO, Shutter, EV, WB, Focus, and Shot count.
+ * Recessed dark OLED LCD telemetry strip displaying live ISO, Shutter, EV, WB, Focus, and Mode/Stock.
  */
 @Composable
 fun OledLcdStrip(
@@ -54,6 +55,7 @@ fun OledLcdStrip(
     evLabel: String,
     wbLabel: String,
     focusLabel: String,
+    modeShort: String,
     cameraCode: String,
     isManual: Boolean,
     onIsoTap: () -> Unit,
@@ -83,30 +85,36 @@ fun OledLcdStrip(
                 ),
                 shape = RoundedCornerShape(12.dp)
             )
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        LcdCell("ISO", isoLabel, ink, isManual, onIsoTap)
+        LcdCell("ISO", isoLabel, ink, isManual, onIsoTap, Modifier.weight(1f))
         LcdDivider(ink)
-        LcdCell("SS", shutterLabel, ink, isManual, onShutterTap)
+        LcdCell("SS", shutterLabel, ink, isManual, onShutterTap, Modifier.weight(1.05f))
         LcdDivider(ink)
-        LcdCell("EV", evLabel, if (evLabel != "0.0") accent else ink, false, onEvTap)
+        LcdCell("EV", evLabel, if (evLabel != "0.0") accent else ink, false, onEvTap, Modifier.weight(0.85f))
         LcdDivider(ink)
-        LcdCell("WB", wbLabel, ink, isManual, onWbTap)
+        LcdCell("WB", wbLabel, ink, !wbLabel.equals("AWB", true), onWbTap, Modifier.weight(1.05f))
         LcdDivider(ink)
-        LcdCell("FOC", focusLabel, if (focusLabel != "AF") accent else ink, false, onFocusTap)
+        LcdCell("FOC", focusLabel, if (focusLabel != "AF") accent else ink, false, onFocusTap, Modifier.weight(0.85f))
         LcdDivider(ink)
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            modifier = Modifier.weight(1.05f),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Text(
-                text = if (isManual) "MAN" else "AUTO",
+                text = modeShort,
                 style = LcdLabelStyle,
-                color = if (isManual) accent else ink.copy(alpha = 0.55f)
+                color = if (isManual) accent else ink.copy(alpha = 0.58f),
+                maxLines = 1
             )
             Text(
                 text = cameraCode.take(6),
-                style = LcdValueStyle.copy(fontSize = 11.sp),
-                color = accent
+                style = LcdValueStyle.copy(fontSize = 10.sp),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Clip
             )
         }
     }
@@ -118,17 +126,18 @@ private fun LcdCell(
     value: String,
     color: Color,
     highlightDot: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 1.dp),
+            .padding(horizontal = 2.dp, vertical = 1.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = LcdLabelStyle, color = color.copy(alpha = 0.55f))
+            Text(label, style = LcdLabelStyle, color = color.copy(alpha = 0.55f), maxLines = 1)
             if (highlightDot) {
                 Box(
                     modifier = Modifier
@@ -138,7 +147,7 @@ private fun LcdCell(
                 )
             }
         }
-        Text(value, style = LcdValueStyle, color = color)
+        Text(value, style = LcdValueStyle, color = color, maxLines = 1, overflow = TextOverflow.Clip)
     }
 }
 
@@ -147,14 +156,14 @@ private fun LcdDivider(ink: Color) {
     Box(
         modifier = Modifier
             .width(1.dp)
-            .height(22.dp)
+            .height(20.dp)
             .background(ink.copy(alpha = 0.14f))
     )
 }
 
 /**
  * Iconic (Not Boring) Camera top ribbed physical dial wheel.
- * Scrubbing left/right spins through values with crisp detent ticks, sound, and haptic feedback.
+ * Uses rememberUpdatedState so reassigning the dial immediately takes effect without stale closures.
  */
 @Composable
 fun TactileDialStrip(
@@ -166,6 +175,7 @@ fun TactileDialStrip(
     onTapLabel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val curOnStep by rememberUpdatedState(onStep)
     var scrollPhase by remember { mutableFloatStateOf(0f) }
     var dragAccum by remember { mutableFloatStateOf(0f) }
     val stepThresholdPx = 28f
@@ -201,13 +211,12 @@ fun TactileDialStrip(
                         val steps = (dragAccum / stepThresholdPx).toInt()
                         if (steps != 0) {
                             dragAccum -= steps * stepThresholdPx
-                            onStep(-steps)
+                            curOnStep(-steps)
                         }
                     }
                 )
             }
     ) {
-        // Metallic knurled vertical teeth
         Canvas(modifier = Modifier.fillMaxSize()) {
             val spacing = 14.dp.toPx()
             val offset = ((scrollPhase % spacing) + spacing) % spacing
@@ -229,7 +238,6 @@ fun TactileDialStrip(
                 )
                 x += spacing
             }
-            // Center indicator needle
             val cx = size.width * 0.5f
             drawRoundRect(
                 color = accentColor,
@@ -239,12 +247,11 @@ fun TactileDialStrip(
             )
         }
 
-        // Center crisp value pill
         Row(
             modifier = Modifier
                 .align(Alignment.Center)
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color.Black.copy(alpha = 0.58f))
+                .background(Color.Black.copy(alpha = 0.62f))
                 .border(0.8.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(8.dp))
                 .clickable(onClick = onTapLabel)
                 .padding(horizontal = 10.dp, vertical = 3.dp),
@@ -257,7 +264,8 @@ fun TactileDialStrip(
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
                 color = accentColor,
-                letterSpacing = 0.9.sp
+                letterSpacing = 0.8.sp,
+                maxLines = 1
             )
             Text(
                 text = valueLabel,
@@ -265,15 +273,16 @@ fun TactileDialStrip(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Black,
                 color = Color.White,
-                letterSpacing = 0.5.sp
+                letterSpacing = 0.4.sp,
+                maxLines = 1
             )
         }
     }
 }
 
 /**
- * Signature (Not Boring) Camera 3D domed shutter button surrounded by a rotatable outer
- * Shutter/EV Wheel! Drag around the outer ring to adjust EV/Shutter/ISO with haptic ticks.
+ * 3D domed shutter plunger surrounded by a rotatable outer Shutter/EV Wheel.
+ * Fixed dp specular center and rememberUpdatedState wheel callback!
  */
 @Composable
 fun ShutterButtonWithWheel(
@@ -287,6 +296,10 @@ fun ShutterButtonWithWheel(
     onWheelStep: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val curWheelStep by rememberUpdatedState(onWheelStep)
+    val density = LocalDensity.current
+    val plungerPx = with(density) { 68.dp.toPx() }
+
     val shutterColor = if (isVideoMode) Color(0xFFFF3B30) else Color(skin.shutterColor)
     val ringColor = Color(skin.lensRingColor)
     val accentColor = Color(skin.accentColor)
@@ -303,10 +316,9 @@ fun ShutterButtonWithWheel(
     var angleAccum by remember { mutableFloatStateOf(0f) }
 
     Box(
-        modifier = modifier.size(106.dp),
+        modifier = modifier.size(104.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Outer rotatable knurled EV/Shutter wheel ring
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -331,7 +343,7 @@ fun ShutterButtonWithWheel(
                             val steps = (angleAccum / stepDeg).toInt()
                             if (steps != 0) {
                                 angleAccum -= steps * stepDeg
-                                onWheelStep(steps)
+                                curWheelStep(steps)
                             }
                         }
                     )
@@ -339,13 +351,11 @@ fun ShutterButtonWithWheel(
         ) {
             val r = size.minDimension * 0.48f
             val center = Offset(size.width * 0.5f, size.height * 0.5f)
-            // Outer recessed metallic housing shadow
             drawCircle(
                 color = Color.Black.copy(alpha = 0.55f),
                 radius = r + 3f,
                 center = center + Offset(0f, 3f)
             )
-            // Knurled wheel rim
             drawCircle(
                 brush = Brush.sweepGradient(
                     colors = listOf(
@@ -360,7 +370,6 @@ fun ShutterButtonWithWheel(
                 radius = r,
                 center = center
             )
-            // Rotating radial grip notches
             val notches = 24
             for (i in 0 until notches) {
                 val deg = (360f / notches) * i + wheelAngle
@@ -374,7 +383,6 @@ fun ShutterButtonWithWheel(
                     strokeWidth = if (i == 0) 4.5f else 2.2f
                 )
             }
-            // Dark recessed well around shutter button
             drawCircle(
                 color = Color(0xFF0A0A0D),
                 radius = r * 0.77f,
@@ -382,7 +390,6 @@ fun ShutterButtonWithWheel(
             )
         }
 
-        // Domed tactile 3D shutter plunger
         Box(
             modifier = Modifier
                 .size(68.dp)
@@ -397,9 +404,10 @@ fun ShutterButtonWithWheel(
                             shutterColor.darken(0.34f)
                         ),
                         center = Offset(
-                            x = 68f * (0.45f + tiltX * 0.25f),
-                            y = 68f * (0.35f + tiltY * 0.22f)
-                        )
+                            x = plungerPx * (0.45f + tiltX * 0.25f),
+                            y = plungerPx * (0.35f + tiltY * 0.22f)
+                        ),
+                        radius = plungerPx * 0.78f
                     )
                 )
                 .border(
@@ -424,7 +432,6 @@ fun ShutterButtonWithWheel(
                         .background(Color.White)
                 )
             } else {
-                // Machined concentric ring groove on shutter cap
                 Box(
                     modifier = Modifier
                         .size(44.dp)
@@ -442,7 +449,6 @@ fun ShutterButtonWithWheel(
             }
         }
 
-        // Micro wheel value badge at top edge of outer wheel
         if (wheelValueLabel.isNotEmpty() && !isRecording) {
             Box(
                 modifier = Modifier
@@ -458,16 +464,14 @@ fun ShutterButtonWithWheel(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 8.sp,
                     fontWeight = FontWeight.Black,
-                    color = accentColor
+                    color = accentColor,
+                    maxLines = 1
                 )
             }
         }
     }
 }
 
-/**
- * Chunky beveled 3D pill control with springy press physics.
- */
 @Composable
 fun TactilePillButton(
     text: String,
@@ -485,7 +489,7 @@ fun TactilePillButton(
         label = "pillScale"
     )
     val bg = if (active) Color(skin.accentColor) else Color(skin.topPlateColor).lighten(0.06f)
-    val fg = if (active) bg.contrastInk() else Color(skin.textColor).copy(alpha = 0.9f)
+    val fg = if (active) bg.contrastInk() else Color(skin.textColor).copy(alpha = 0.92f)
 
     Box(
         modifier = modifier
@@ -498,12 +502,15 @@ fun TactilePillButton(
             .border(
                 width = 1.dp,
                 brush = Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = if (active) 0.45f else 0.22f), Color.Black.copy(alpha = 0.45f))
+                    listOf(
+                        Color.White.copy(alpha = if (active) 0.45f else 0.22f),
+                        Color.Black.copy(alpha = 0.45f)
+                    )
                 ),
                 shape = RoundedCornerShape(10.dp)
             )
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -512,13 +519,15 @@ fun TactilePillButton(
             fontSize = 10.sp,
             fontWeight = FontWeight.ExtraBold,
             color = fg,
-            letterSpacing = 0.6.sp
+            letterSpacing = 0.4.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
 /**
- * Tactile horizontal slider with physical raised thumb cap and tick ruler.
+ * Tactile horizontal slider with aligned 14dp thumb/track hitbox and fresh closures.
  */
 @Composable
 fun TactileSlider(
@@ -531,6 +540,11 @@ fun TactileSlider(
     onTick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val curValueChange by rememberUpdatedState(onValueChange)
+    val curTick by rememberUpdatedState(onTick)
+    val density = LocalDensity.current
+    val padPx = with(density) { 14.dp.toPx() }
+
     val norm = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-5f))
         .coerceIn(0f, 1f)
     var lastBucket by remember { mutableIntStateOf((norm * 20).roundToInt()) }
@@ -546,14 +560,16 @@ fun TactileSlider(
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White.copy(alpha = 0.68f),
-                letterSpacing = 0.9.sp
+                letterSpacing = 0.8.sp,
+                maxLines = 1
             )
             Text(
                 text = valueText,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Black,
-                color = accentColor
+                color = accentColor,
+                maxLines = 1
             )
         }
         Spacer(Modifier.height(6.dp))
@@ -566,34 +582,34 @@ fun TactileSlider(
                 .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
                 .pointerInput(valueRange) {
                     detectTapGestures { pos ->
-                        val frac = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
+                        val frac = ((pos.x - padPx) / usable).coerceIn(0f, 1f)
                         val mapped = valueRange.start + frac * (valueRange.endInclusive - valueRange.start)
-                        onValueChange(mapped)
-                        onTick()
+                        curValueChange(mapped)
+                        curTick()
                     }
                 }
                 .pointerInput(valueRange) {
                     detectDragGestures { change, _ ->
                         change.consume()
-                        val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
+                        val frac = ((change.position.x - padPx) / usable).coerceIn(0f, 1f)
                         val bucket = (frac * 20).roundToInt()
                         if (bucket != lastBucket) {
                             lastBucket = bucket
-                            onTick()
+                            curTick()
                         }
                         val mapped = valueRange.start + frac * (valueRange.endInclusive - valueRange.start)
-                        onValueChange(mapped)
+                        curValueChange(mapped)
                     }
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val pad = 14.dp.toPx()
-                val usable = (size.width - pad * 2).coerceAtLeast(1f)
+                val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
                 val cy = size.height * 0.5f
 
-                // Background tick ruler
                 for (i in 0..20) {
-                    val tx = pad + usable * (i / 20f)
+                    val tx = padPx + usable * (i / 20f)
                     val tickH = if (i % 5 == 0) 11.dp.toPx() else 6.dp.toPx()
                     drawLine(
                         color = Color.White.copy(alpha = if (i % 5 == 0) 0.28f else 0.12f),
@@ -603,11 +619,10 @@ fun TactileSlider(
                     )
                 }
 
-                // Active bar fill
-                val tx = pad + usable * norm
+                val tx = padPx + usable * norm
                 val originX = if (valueRange.start < 0f && valueRange.endInclusive > 0f) {
-                    pad + usable * (-valueRange.start / (valueRange.endInclusive - valueRange.start))
-                } else pad
+                    padPx + usable * (-valueRange.start / (valueRange.endInclusive - valueRange.start))
+                } else padPx
                 drawLine(
                     color = accentColor,
                     start = Offset(originX, cy),
@@ -616,7 +631,6 @@ fun TactileSlider(
                     cap = StrokeCap.Round
                 )
 
-                // Raised physical slider thumb cap
                 drawRoundRect(
                     color = Color.White,
                     topLeft = Offset(tx - 6.dp.toPx(), 5.dp.toPx()),

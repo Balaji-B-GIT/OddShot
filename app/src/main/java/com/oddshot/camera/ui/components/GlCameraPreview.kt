@@ -7,6 +7,8 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -22,7 +24,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.oddshot.camera.engine.FilmShaderEngine
 import com.oddshot.camera.engine.FilmShaderUniforms
 import com.oddshot.camera.engine.HistogramAnalyzer
@@ -39,15 +44,26 @@ fun GlCameraPreview(
     lutBitmap: Bitmap?,
     doubleExposureBitmap: Bitmap?,
     sampleHistogram: Boolean,
+    feedAspectRatio: Float,
     accentColor: Color,
     onSurfaceTextureReady: (SurfaceTexture) -> Unit,
     onSurfaceTextureDestroyed: () -> Unit,
+    onResumeCamera: () -> Unit,
     onTapFocus: (Float, Float) -> Unit,
     onPinchZoom: (Float) -> Unit,
     onDoubleTapFlip: () -> Unit,
     onHistogramUpdate: (HistogramData) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Always read fresh lambdas inside pointerInput(Unit) to avoid stale closures
+    val curTapFocus by rememberUpdatedState(onTapFocus)
+    val curPinchZoom by rememberUpdatedState(onPinchZoom)
+    val curDoubleTapFlip by rememberUpdatedState(onDoubleTapFlip)
+    val curResume by rememberUpdatedState(onResumeCamera)
+    val curDestroyed by rememberUpdatedState(onSurfaceTextureDestroyed)
+    val curReady by rememberUpdatedState(onSurfaceTextureReady)
+    val curHistogram by rememberUpdatedState(onHistogramUpdate)
+
     var focusRingPoint by remember { mutableStateOf<Offset?>(null) }
     var focusRingTrigger by remember { mutableIntStateOf(0) }
     val focusAlpha by animateFloatAsState(
@@ -68,7 +84,32 @@ fun GlCameraPreview(
         }
     }
 
+    val glViewRef = remember { mutableStateOf<GLSurfaceView?>(null) }
     val rendererHolder = remember { mutableStateOf<OddShotGlRenderer?>(null) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Properly pause/resume GLSurfaceView AND re-open Camera2 on ON_RESUME!
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    glViewRef.value?.onResume()
+                    curResume()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    glViewRef.value?.onPause()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            rendererHolder.value?.release()
+            curDestroyed()
+        }
+    }
 
     Box(
         modifier = modifier
@@ -76,19 +117,19 @@ fun GlCameraPreview(
             .pointerInput(Unit) {
                 detectTransformGestures { _, _, zoom, _ ->
                     if (kotlin.math.abs(zoom - 1f) > 0.01f) {
-                        onPinchZoom(zoom)
+                        curPinchZoom(zoom)
                     }
                 }
             }
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onDoubleTap = { onDoubleTapFlip() },
+                    onDoubleTap = { curDoubleTapFlip() },
                     onTap = { offset ->
                         val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                         val ny = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                         focusRingPoint = offset
                         focusRingTrigger++
-                        onTapFocus(nx, ny)
+                        curTapFocus(nx, ny)
                     }
                 )
             }
@@ -100,18 +141,19 @@ fun GlCameraPreview(
                     setEGLContextClientVersion(2)
                     preserveEGLContextOnPause = true
                     val renderer = OddShotGlRenderer(
-                        onSurfaceTextureReady = onSurfaceTextureReady,
-                        onSurfaceTextureDestroyed = onSurfaceTextureDestroyed,
-                        onHistogramSampled = onHistogramUpdate
+                        onSurfaceTextureReady = { st -> mainHandler.post { curReady(st) } },
+                        onHistogramSampled = { hist -> mainHandler.post { curHistogram(hist) } }
                     )
                     rendererHolder.value = renderer
                     setRenderer(renderer)
                     renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    glViewRef.value = this
                 }
             },
             update = { _ ->
                 rendererHolder.value?.let { r ->
                     r.uniforms = uniforms
+                    r.feedAspectRatio = feedAspectRatio
                     r.setLutBitmap(lutBitmap)
                     r.setDoubleExposureBitmap(doubleExposureBitmap)
                     r.sampleHistogram = sampleHistogram
@@ -119,7 +161,6 @@ fun GlCameraPreview(
             }
         )
 
-        // Tactile animated focus reticle bracket
         val pt = focusRingPoint
         if (pt != null && focusAlpha > 0.02f) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -131,7 +172,6 @@ fun GlCameraPreview(
                 val t = pt.y - half
                 val r = pt.x + half
                 val b = pt.y + half
-                // Corner brackets
                 drawLine(col, Offset(l, t), Offset(l + len, t), stroke)
                 drawLine(col, Offset(l, t), Offset(l, t + len), stroke)
                 drawLine(col, Offset(r, t), Offset(r - len, t), stroke)
@@ -140,7 +180,6 @@ fun GlCameraPreview(
                 drawLine(col, Offset(l, b), Offset(l, b - len), stroke)
                 drawLine(col, Offset(r, b), Offset(r - len, b), stroke)
                 drawLine(col, Offset(r, b), Offset(r, b - len), stroke)
-                // Center precision dot
                 drawRect(
                     color = col.copy(alpha = focusAlpha * 0.3f),
                     topLeft = Offset(pt.x - 4f * density, pt.y - 4f * density),
@@ -150,22 +189,16 @@ fun GlCameraPreview(
             }
         }
     }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            onSurfaceTextureDestroyed()
-        }
-    }
 }
 
 private class OddShotGlRenderer(
     private val onSurfaceTextureReady: (SurfaceTexture) -> Unit,
-    private val onSurfaceTextureDestroyed: () -> Unit,
     private val onHistogramSampled: (HistogramData) -> Unit
 ) : GLSurfaceView.Renderer {
 
     @Volatile var uniforms: FilmShaderUniforms = FilmShaderUniforms()
     @Volatile var sampleHistogram: Boolean = false
+    @Volatile var feedAspectRatio: Float = 0.75f
 
     private var program = 0
     private var oesTexId = 0
@@ -178,6 +211,50 @@ private class OddShotGlRenderer(
     private var startTimeMs = System.currentTimeMillis()
     private var frameCounter = 0
 
+    // Cached GL uniform/attribute locations (eliminates 32 lookups per frame!)
+    private var locPos = -1
+    private var locTex = -1
+    private var locTexMatrix = -1
+    private var locScale = -1
+    private var locTexelSize = -1
+    private var locTime = -1
+    private var locTexture = -1
+    private var locLutTex = -1
+    private var locDoubleExpTex = -1
+    private var locExposure = -1
+    private var locContrast = -1
+    private var locSaturation = -1
+    private var locTemp = -1
+    private var locTint = -1
+    private var locFade = -1
+    private var locShadowTint = -1
+    private var locHighlightTint = -1
+    private var locChannelScale = -1
+    private var locGrain = -1
+    private var locHalation = -1
+    private var locBloom = -1
+    private var locVignette = -1
+    private var locCA = -1
+    private var locLightLeak = -1
+    private var locLightLeakHue = -1
+    private var locLeakSeed = -1
+    private var locDust = -1
+    private var locScanlines = -1
+    private var locGateWeave = -1
+    private var locFilmIntensity = -1
+    private var locLutSize = -1
+    private var locLutIntensity = -1
+    private var locLensMode = -1
+    private var locShowZebras = -1
+    private var locZebraThreshold = -1
+    private var locShowPeaking = -1
+    private var locPeakingColor = -1
+    private var locDoubleExpAlpha = -1
+    private var locFlashGel = -1
+    private var locFlashGelStrength = -1
+    private var locHdrAmount = -1
+    private var locAspect = -1
+
     @Volatile private var pendingLutBitmap: Bitmap? = null
     private var lutNeedsUpload = false
     private var lastLutRef: Bitmap? = null
@@ -188,19 +265,8 @@ private class OddShotGlRenderer(
 
     private var readBuffer: ByteBuffer? = null
 
-    private val quadCoords = floatArrayOf(
-        -1f, -1f,
-         1f, -1f,
-        -1f,  1f,
-         1f,  1f
-    )
-    private val texCoords = floatArrayOf(
-        0f, 0f,
-        1f, 0f,
-        0f, 1f,
-        1f, 1f
-    )
-
+    private val quadCoords = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+    private val texCoords = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
     private val vertexBuf: FloatBuffer = ByteBuffer.allocateDirect(quadCoords.size * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(quadCoords); position(0) }
     private val texBuf: FloatBuffer = ByteBuffer.allocateDirect(texCoords.size * 4)
@@ -222,9 +288,15 @@ private class OddShotGlRenderer(
         }
     }
 
+    fun release() {
+        runCatching { surfaceTexture?.release() }
+        surfaceTexture = null
+    }
+
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0.03f, 0.03f, 0.04f, 1f)
         program = createProgram(FilmShaderEngine.VERTEX_SHADER, FilmShaderEngine.FRAGMENT_SHADER_OES)
+        cacheLocations(program)
 
         val texIds = IntArray(3)
         GLES20.glGenTextures(3, texIds, 0)
@@ -247,6 +319,51 @@ private class OddShotGlRenderer(
         onSurfaceTextureReady(st)
     }
 
+    private fun cacheLocations(p: Int) {
+        locPos = GLES20.glGetAttribLocation(p, "aPosition")
+        locTex = GLES20.glGetAttribLocation(p, "aTexCoord")
+        locTexMatrix = GLES20.glGetUniformLocation(p, "uTexMatrix")
+        locScale = GLES20.glGetUniformLocation(p, "uScale")
+        locTexelSize = GLES20.glGetUniformLocation(p, "uTexelSize")
+        locTime = GLES20.glGetUniformLocation(p, "uTime")
+        locTexture = GLES20.glGetUniformLocation(p, "uTexture")
+        locLutTex = GLES20.glGetUniformLocation(p, "uLutTexture")
+        locDoubleExpTex = GLES20.glGetUniformLocation(p, "uDoubleExpTex")
+        locExposure = GLES20.glGetUniformLocation(p, "uExposure")
+        locContrast = GLES20.glGetUniformLocation(p, "uContrast")
+        locSaturation = GLES20.glGetUniformLocation(p, "uSaturation")
+        locTemp = GLES20.glGetUniformLocation(p, "uTemperature")
+        locTint = GLES20.glGetUniformLocation(p, "uTint")
+        locFade = GLES20.glGetUniformLocation(p, "uFade")
+        locShadowTint = GLES20.glGetUniformLocation(p, "uShadowTint")
+        locHighlightTint = GLES20.glGetUniformLocation(p, "uHighlightTint")
+        locChannelScale = GLES20.glGetUniformLocation(p, "uChannelScale")
+        locGrain = GLES20.glGetUniformLocation(p, "uGrain")
+        locHalation = GLES20.glGetUniformLocation(p, "uHalation")
+        locBloom = GLES20.glGetUniformLocation(p, "uBloom")
+        locVignette = GLES20.glGetUniformLocation(p, "uVignette")
+        locCA = GLES20.glGetUniformLocation(p, "uChromaticAberration")
+        locLightLeak = GLES20.glGetUniformLocation(p, "uLightLeak")
+        locLightLeakHue = GLES20.glGetUniformLocation(p, "uLightLeakHue")
+        locLeakSeed = GLES20.glGetUniformLocation(p, "uLeakSeed")
+        locDust = GLES20.glGetUniformLocation(p, "uDust")
+        locScanlines = GLES20.glGetUniformLocation(p, "uScanlines")
+        locGateWeave = GLES20.glGetUniformLocation(p, "uGateWeave")
+        locFilmIntensity = GLES20.glGetUniformLocation(p, "uFilmIntensity")
+        locLutSize = GLES20.glGetUniformLocation(p, "uLutSize")
+        locLutIntensity = GLES20.glGetUniformLocation(p, "uLutIntensity")
+        locLensMode = GLES20.glGetUniformLocation(p, "uLensMode")
+        locShowZebras = GLES20.glGetUniformLocation(p, "uShowZebras")
+        locZebraThreshold = GLES20.glGetUniformLocation(p, "uZebraThreshold")
+        locShowPeaking = GLES20.glGetUniformLocation(p, "uShowPeaking")
+        locPeakingColor = GLES20.glGetUniformLocation(p, "uPeakingColor")
+        locDoubleExpAlpha = GLES20.glGetUniformLocation(p, "uDoubleExpAlpha")
+        locFlashGel = GLES20.glGetUniformLocation(p, "uFlashGel")
+        locFlashGelStrength = GLES20.glGetUniformLocation(p, "uFlashGelStrength")
+        locHdrAmount = GLES20.glGetUniformLocation(p, "uHdrAmount")
+        locAspect = GLES20.glGetUniformLocation(p, "uAspect")
+    }
+
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         viewWidth = width.coerceAtLeast(1)
         viewHeight = height.coerceAtLeast(1)
@@ -256,6 +373,7 @@ private class OddShotGlRenderer(
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val st = surfaceTexture ?: return
+        if (program == 0) return
         runCatching {
             st.updateTexImage()
             st.getTransformMatrix(texMatrix)
@@ -273,71 +391,77 @@ private class OddShotGlRenderer(
         val u = uniforms
         val timeSec = ((System.currentTimeMillis() - startTimeMs) % 120000L) / 1000f
 
+        // Compute true center-crop UV scale so camera feed NEVER stretches on 1:1 / 16:9 / XPAN
+        val viewAspect = viewWidth.toFloat() / viewHeight.toFloat().coerceAtLeast(1f)
+        val feedAspect = feedAspectRatio.coerceIn(0.3f, 3.0f)
+        val scaleX = if (viewAspect < feedAspect) viewAspect / feedAspect else 1f
+        val scaleY = if (viewAspect > feedAspect) feedAspect / viewAspect else 1f
+
         GLES20.glUseProgram(program)
+        GLES20.glEnableVertexAttribArray(locPos)
+        GLES20.glVertexAttribPointer(locPos, 2, GLES20.GL_FLOAT, false, 0, vertexBuf)
+        GLES20.glEnableVertexAttribArray(locTex)
+        GLES20.glVertexAttribPointer(locTex, 2, GLES20.GL_FLOAT, false, 0, texBuf)
 
-        val aPos = GLES20.glGetAttribLocation(program, "aPosition")
-        val aTex = GLES20.glGetAttribLocation(program, "aTexCoord")
-        GLES20.glEnableVertexAttribArray(aPos)
-        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, vertexBuf)
-        GLES20.glEnableVertexAttribArray(aTex)
-        GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 0, texBuf)
+        GLES20.glUniformMatrix4fv(locTexMatrix, 1, false, texMatrix, 0)
+        GLES20.glUniform2f(locScale, scaleX, scaleY)
+        GLES20.glUniform2f(locTexelSize, 1f / viewWidth, 1f / viewHeight)
+        GLES20.glUniform1f(locTime, timeSec)
 
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uTexMatrix"), 1, false, texMatrix, 0)
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "uScale"), 1f, 1f)
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "uTexelSize"), 1f / viewWidth, 1f / viewHeight)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uTime"), timeSec)
-
-        // Textures
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTexture"), 0)
+        GLES20.glUniform1i(locTexture, 0)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uLutTexture"), 1)
+        GLES20.glUniform1i(locLutTex, 1)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, doubleExpTexId)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uDoubleExpTex"), 2)
+        GLES20.glUniform1i(locDoubleExpTex, 2)
 
-        // Grading uniforms
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uExposure"), u.exposure)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uContrast"), u.contrast)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uSaturation"), u.saturation)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uTemperature"), u.temperature)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uTint"), u.tint)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uFade"), u.fade)
-        GLES20.glUniform3f(GLES20.glGetUniformLocation(program, "uShadowTint"), u.shadowR, u.shadowG, u.shadowB)
-        GLES20.glUniform3f(GLES20.glGetUniformLocation(program, "uHighlightTint"), u.highlightR, u.highlightG, u.highlightB)
-        GLES20.glUniform3f(GLES20.glGetUniformLocation(program, "uChannelScale"), u.redScale, u.greenScale, u.blueScale)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uGrain"), u.grain)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uHalation"), u.halation)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uBloom"), u.bloom)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uVignette"), u.vignette)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uChromaticAberration"), u.chromaticAberration)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uLightLeak"), u.lightLeak)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uLightLeakHue"), u.lightLeakHue)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uScanlines"), u.scanlines)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uGateWeave"), u.gateWeave)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uFilmIntensity"), u.filmIntensity)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uLutSize"), u.lutSize)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uLutIntensity"), u.lutIntensity)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uLensMode"), u.lensMode)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uShowZebras"), if (u.showZebras) 1 else 0)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uZebraThreshold"), u.zebraThreshold)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uShowPeaking"), if (u.showPeaking) 1 else 0)
-        GLES20.glUniform3f(GLES20.glGetUniformLocation(program, "uPeakingColor"), u.peakingR, u.peakingG, u.peakingB)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uDoubleExpAlpha"), u.doubleExpAlpha)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uHdrAmount"), u.hdrAmount)
+        GLES20.glUniform1f(locExposure, u.exposure)
+        GLES20.glUniform1f(locContrast, u.contrast)
+        GLES20.glUniform1f(locSaturation, u.saturation)
+        GLES20.glUniform1f(locTemp, u.temperature)
+        GLES20.glUniform1f(locTint, u.tint)
+        GLES20.glUniform1f(locFade, u.fade)
+        GLES20.glUniform3f(locShadowTint, u.shadowR, u.shadowG, u.shadowB)
+        GLES20.glUniform3f(locHighlightTint, u.highlightR, u.highlightG, u.highlightB)
+        GLES20.glUniform3f(locChannelScale, u.redScale, u.greenScale, u.blueScale)
+        GLES20.glUniform1f(locGrain, u.grain)
+        GLES20.glUniform1f(locHalation, u.halation)
+        GLES20.glUniform1f(locBloom, u.bloom)
+        GLES20.glUniform1f(locVignette, u.vignette)
+        GLES20.glUniform1f(locCA, u.chromaticAberration)
+        GLES20.glUniform1f(locLightLeak, u.lightLeak)
+        GLES20.glUniform1f(locLightLeakHue, u.lightLeakHue)
+        GLES20.glUniform1f(locLeakSeed, u.leakSeed)
+        GLES20.glUniform1f(locDust, u.dust)
+        GLES20.glUniform1f(locScanlines, u.scanlines)
+        GLES20.glUniform1f(locGateWeave, u.gateWeave)
+        GLES20.glUniform1f(locFilmIntensity, u.filmIntensity)
+        GLES20.glUniform1f(locLutSize, u.lutSize)
+        GLES20.glUniform1f(locLutIntensity, u.lutIntensity)
+        GLES20.glUniform1i(locLensMode, u.lensMode)
+        GLES20.glUniform1i(locShowZebras, if (u.showZebras) 1 else 0)
+        GLES20.glUniform1f(locZebraThreshold, u.zebraThreshold)
+        GLES20.glUniform1i(locShowPeaking, if (u.showPeaking) 1 else 0)
+        GLES20.glUniform3f(locPeakingColor, u.peakingR, u.peakingG, u.peakingB)
+        GLES20.glUniform1f(locDoubleExpAlpha, u.doubleExpAlpha)
+        GLES20.glUniform3f(locFlashGel, u.flashGelR, u.flashGelG, u.flashGelB)
+        GLES20.glUniform1f(locFlashGelStrength, u.flashGelStrength)
+        GLES20.glUniform1f(locHdrAmount, u.hdrAmount)
+        GLES20.glUniform1f(locAspect, viewAspect)
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-        GLES20.glDisableVertexAttribArray(aPos)
-        GLES20.glDisableVertexAttribArray(aTex)
+        GLES20.glDisableVertexAttribArray(locPos)
+        GLES20.glDisableVertexAttribArray(locTex)
 
-        // Throttled live histogram readback (128x128 crop center, every ~12 frames)
+        // Throttled live histogram readback (128x128 covering center 60%, dispatched to main thread)
         frameCounter++
-        if (sampleHistogram && frameCounter % 12 == 0 && viewWidth >= 64 && viewHeight >= 64) {
+        if (sampleHistogram && frameCounter % 15 == 0 && viewWidth >= 64 && viewHeight >= 64) {
             val s = 64
             val buf = readBuffer ?: ByteBuffer.allocateDirect(s * s * 4).order(ByteOrder.nativeOrder()).also {
                 readBuffer = it
@@ -385,17 +509,30 @@ private class OddShotGlRenderer(
     private fun createProgram(vertexSrc: String, fragSrc: String): Int {
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertexSrc)
         val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragSrc)
-        return GLES20.glCreateProgram().also { prog ->
-            GLES20.glAttachShader(prog, vs)
-            GLES20.glAttachShader(prog, fs)
-            GLES20.glLinkProgram(prog)
+        if (vs == 0 || fs == 0) return 0
+        val prog = GLES20.glCreateProgram()
+        GLES20.glAttachShader(prog, vs)
+        GLES20.glAttachShader(prog, fs)
+        GLES20.glLinkProgram(prog)
+        val linkStatus = IntArray(1)
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, linkStatus, 0)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        return if (linkStatus[0] == GLES20.GL_TRUE) prog else {
+            GLES20.glDeleteProgram(prog)
+            0
         }
     }
 
     private fun compileShader(type: Int, src: String): Int {
-        return GLES20.glCreateShader(type).also { shader ->
-            GLES20.glShaderSource(shader, src)
-            GLES20.glCompileShader(shader)
+        val shader = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(shader, src)
+        GLES20.glCompileShader(shader)
+        val status = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+        return if (status[0] == GLES20.GL_TRUE) shader else {
+            GLES20.glDeleteShader(shader)
+            0
         }
     }
 }

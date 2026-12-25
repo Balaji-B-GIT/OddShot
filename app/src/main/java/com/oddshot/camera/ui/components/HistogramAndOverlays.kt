@@ -17,6 +17,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -28,9 +29,6 @@ import com.oddshot.camera.model.HistogramData
 import com.oddshot.camera.util.ExifHelper
 import kotlin.math.abs
 
-/**
- * Translucent real-time RGB & luminance histogram overlay with clipping warnings.
- */
 @Composable
 fun LiveHistogramOverlay(
     data: HistogramData,
@@ -38,7 +36,7 @@ fun LiveHistogramOverlay(
 ) {
     Column(
         modifier = modifier
-            .width(126.dp)
+            .width(124.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(Color.Black.copy(alpha = 0.56f))
             .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(8.dp))
@@ -47,7 +45,7 @@ fun LiveHistogramOverlay(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp)
+                .height(36.dp)
         ) {
             val w = size.width
             val h = size.height
@@ -94,9 +92,6 @@ fun LiveHistogramOverlay(
     }
 }
 
-/**
- * Composition grid guides overlaid inside the viewfinder frame.
- */
 @Composable
 fun CompositionGridOverlay(
     gridType: GridType,
@@ -138,42 +133,42 @@ fun CompositionGridOverlay(
 }
 
 /**
- * Live horizon spirit level indicator snapping to emerald/accent when perfectly level.
+ * Dual-axis roll + pitch spirit horizon level indicator.
  */
 @Composable
 fun HorizonLevelOverlay(
     rollDegrees: Float,
+    pitchDegrees: Float = 0f,
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val isLevel = abs(rollDegrees) < 1.2f
+    val isLevel = abs(rollDegrees) < 1.2f && abs(pitchDegrees) < 2.2f
     val color = if (isLevel) Color(0xFF34D399) else Color.White.copy(alpha = 0.65f)
-    Canvas(modifier = modifier.size(width = 132.dp, height = 24.dp)) {
+    Canvas(modifier = modifier.size(width = 132.dp, height = 32.dp)) {
         val cx = size.width * 0.5f
         val cy = size.height * 0.5f
-        // Fixed outer guide ticks
         drawLine(color.copy(alpha = 0.45f), Offset(6f, cy), Offset(28f, cy), 2f)
         drawLine(color.copy(alpha = 0.45f), Offset(size.width - 28f, cy), Offset(size.width - 6f, cy), 2f)
-        // Rotating inner horizon bar
+        val pitchOffset = (pitchDegrees / 30f).coerceIn(-1f, 1f) * 8.dp.toPx()
         rotate(degrees = -rollDegrees, pivot = Offset(cx, cy)) {
             drawLine(
                 color = if (isLevel) color else accentColor.copy(alpha = 0.9f),
-                start = Offset(cx - 28f, cy),
-                end = Offset(cx + 28f, cy),
+                start = Offset(cx - 28f, cy + pitchOffset),
+                end = Offset(cx + 28f, cy + pitchOffset),
                 strokeWidth = if (isLevel) 3.4f else 2.2f,
                 cap = StrokeCap.Round
             )
             drawCircle(
                 color = if (isLevel) color else Color.White,
                 radius = if (isLevel) 3.8f else 2.5f,
-                center = Offset(cx, cy)
+                center = Offset(cx, cy + pitchOffset)
             )
         }
     }
 }
 
 /**
- * Glowing retro LED orange date stamp preview in the bottom-right corner of the viewfinder.
+ * Glowing retro amber LED date stamp preview matching the saved JPEG glow.
  */
 @Composable
 fun DateStampPreview(
@@ -182,24 +177,32 @@ fun DateStampPreview(
 ) {
     if (format == DateStampFormat.OFF) return
     val text = ExifHelper.formatDateStamp(format)
-    Box(modifier = modifier.padding(14.dp)) {
+    Box(modifier = modifier.padding(12.dp)) {
         Text(
             text = text,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Black,
-            color = Color(0xFFFF9E36),
-            letterSpacing = 1.4.sp
+            style = TextStyle(
+                fontFamily = FontFamily.Monospace,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Black,
+                color = Color(0xFFFFA830),
+                letterSpacing = 1.4.sp,
+                shadow = Shadow(
+                    color = Color(0xCCFF480C),
+                    offset = Offset.Zero,
+                    blurRadius = 10f
+                )
+            )
         )
     }
 }
 
 /**
- * Retro VHS / Super 8 camcorder HUD overlay during video mode.
+ * Retro VHS / Super 8 camcorder HUD showing the active camera's real FPS.
  */
 @Composable
 fun CamcorderHudOverlay(
     cameraCode: String,
+    videoFps: Int,
     isRecording: Boolean,
     elapsedSeconds: Int,
     modifier: Modifier = Modifier
@@ -237,7 +240,7 @@ fun CamcorderHudOverlay(
             )
         }
         Text(
-            text = "SP 24FPS",
+            text = "SP ${videoFps}FPS",
             fontFamily = FontFamily.Monospace,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
@@ -250,9 +253,6 @@ fun CamcorderHudOverlay(
     }
 }
 
-/**
- * Custom geometric mini camera body icon for each Dazz-inspired camera in the shelf.
- */
 @Composable
 fun FilmCameraGlyph(
     style: CameraBodyStyle,
@@ -266,7 +266,6 @@ fun FilmCameraGlyph(
         when (style) {
             CameraBodyStyle.INSTANT_SQUARE, CameraBodyStyle.INSTANT_CLASSIC -> {
                 drawRoundRect(bodyColor, Offset(w * 0.14f, h * 0.10f), Size(w * 0.72f, h * 0.80f), CornerRadius(w * 0.10f))
-                // Iconic rainbow instant stripe
                 drawRect(Color(0xFFFF4D4D), Offset(w * 0.44f, h * 0.62f), Size(w * 0.04f, h * 0.24f))
                 drawRect(Color(0xFFFFC300), Offset(w * 0.48f, h * 0.62f), Size(w * 0.04f, h * 0.24f))
                 drawRect(Color(0xFF34D399), Offset(w * 0.52f, h * 0.62f), Size(w * 0.04f, h * 0.24f))
@@ -287,7 +286,6 @@ fun FilmCameraGlyph(
                 drawCircle(Color.Red, w * 0.055f, Offset(w * 0.26f, h * 0.38f))
             }
             else -> {
-                // Classic rangefinder / SLR / compact / disposable silhouette
                 drawRoundRect(bodyColor, Offset(w * 0.08f, h * 0.24f), Size(w * 0.84f, h * 0.58f), CornerRadius(w * 0.12f))
                 drawRoundRect(bodyColor.copy(alpha = 0.78f), Offset(w * 0.08f, h * 0.24f), Size(w * 0.84f, h * 0.18f), CornerRadius(w * 0.10f))
                 drawRoundRect(accentColor, Offset(w * 0.68f, h * 0.16f), Size(w * 0.14f, h * 0.10f), CornerRadius(4f))

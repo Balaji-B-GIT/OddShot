@@ -9,11 +9,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.atan2
+import kotlin.math.sqrt
 
 data class TiltState(
-    val x: Float = 0f,           // -1..1 left-right tilt for specular sheen
-    val y: Float = 0f,           // -1..1 up-down tilt for specular sheen
-    val rollDegrees: Float = 0f  // horizon level angle in degrees
+    val x: Float = 0f,             // -1..1 left-right tilt for specular sheen
+    val y: Float = 0f,             // -1..1 up-down tilt for specular sheen
+    val rollDegrees: Float = 0f,   // horizon roll angle (-45..45)
+    val pitchDegrees: Float = 0f,  // forward/backward pitch angle (-45..45)
+    val isFlat: Boolean = false    // true when phone faces straight up/down (suppress erratic roll)
 )
 
 /**
@@ -30,6 +33,7 @@ class TiltSensorEngine(context: Context) : SensorEventListener {
     private var smoothX = 0f
     private var smoothY = 0f
     private var smoothRoll = 0f
+    private var smoothPitch = 0f
 
     fun start() {
         accelerometer?.let {
@@ -45,18 +49,26 @@ class TiltSensorEngine(context: Context) : SensorEventListener {
         if (event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
         val gx = event.values[0] / SensorManager.GRAVITY_EARTH
         val gy = event.values[1] / SensorManager.GRAVITY_EARTH
+        val gz = event.values[2] / SensorManager.GRAVITY_EARTH
 
         val targetX = (-gx).coerceIn(-1f, 1f)
         val targetY = (gy - 0.5f).coerceIn(-1f, 1f)
-        val rollRad = atan2(gx.toDouble(), gy.toDouble())
-        val targetRoll = Math.toDegrees(rollRad).toFloat().coerceIn(-45f, 45f)
+
+        val planarMag = sqrt(gx * gx + gy * gy)
+        val flat = planarMag < 0.25f
+
+        val targetRoll = if (flat) smoothRoll else {
+            Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat().coerceIn(-45f, 45f)
+        }
+        val targetPitch = Math.toDegrees(atan2(gz.toDouble(), planarMag.toDouble())).toFloat().coerceIn(-45f, 45f)
 
         val alpha = 0.14f
         smoothX += (targetX - smoothX) * alpha
         smoothY += (targetY - smoothY) * alpha
         smoothRoll += (targetRoll - smoothRoll) * alpha
+        smoothPitch += (targetPitch - smoothPitch) * alpha
 
-        _state.value = TiltState(smoothX, smoothY, smoothRoll)
+        _state.value = TiltState(smoothX, smoothY, smoothRoll, smoothPitch, flat)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

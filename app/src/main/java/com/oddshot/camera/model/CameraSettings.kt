@@ -1,18 +1,27 @@
 package com.oddshot.camera.model
 
 import android.net.Uri
+import com.oddshot.camera.util.ExifHelper
 import org.json.JSONObject
 
 enum class CaptureMode(val label: String) {
     PHOTO("PHOTO"),
     VIDEO("VIDEO"),
-    DOUBLE_EXP("2X EXP")
+    DOUBLE_EXP("2X EXP"),
+    HALF_FRAME("½ FRAME")
+}
+
+enum class ExposureMode(val shortLabel: String, val label: String) {
+    AUTO("A", "Auto"),
+    SHUTTER_PRIORITY("S", "Shutter Priority"),
+    ISO_PRIORITY("I", "ISO Priority"),
+    MANUAL("M", "Manual")
 }
 
 enum class ProcessingMode(val label: String, val subtitle: String) {
-    SUPER_RAW("SuperRAW", "Natural filmic tones, zero AI smoothing"),
-    BASIC("Basic", "WYSIWYG preview-matched instant capture"),
-    RAW_PLUS_JPG("RAW + JPG", "Saves DNG digital negative + styled JPEG")
+    SUPER_RAW("SuperRAW", "Natural filmic tones, subtle grain, zero AI sharpening"),
+    BASIC("Basic", "WYSIWYG instant film capture matching live preview"),
+    RAW_PLUS_JPG("RAW+JPG", "Saves DNG digital negative + styled JPEG")
 }
 
 enum class HdrLevel(val label: String, val amount: Float) {
@@ -22,28 +31,48 @@ enum class HdrLevel(val label: String, val amount: Float) {
     HIGH("High", 0.80f)
 }
 
-enum class AspectRatio(val label: String, val ratio: Float) {
-    RATIO_4_3("4:3", 3f / 4f),
-    RATIO_3_2("3:2", 2f / 3f),
-    RATIO_16_9("16:9", 9f / 16f),
-    RATIO_1_1("1:1", 1f),
-    RATIO_XPAN("XPAN", 24f / 65f)
+enum class AspectRatio(val label: String, val portraitRatio: Float, val landscapeRatio: Float) {
+    RATIO_4_3("4:3", 3f / 4f, 4f / 3f),
+    RATIO_3_2("3:2", 2f / 3f, 3f / 2f),
+    RATIO_16_9("16:9", 9f / 16f, 16f / 9f),
+    RATIO_1_1("1:1", 1f, 1f),
+    RATIO_XPAN("XPAN", 65f / 24f, 65f / 24f); // Always wide panoramic frame in viewfinder
+
+    /** Returns width/height crop ratio respecting image orientation (except XPAN which stays wide). */
+    fun ratioForImage(width: Int, height: Int): Float = when {
+        this == RATIO_XPAN -> landscapeRatio
+        this == RATIO_1_1 -> 1f
+        width >= height -> landscapeRatio
+        else -> portraitRatio
+    }
+
+    /** Preview width/height ratio inside portrait viewfinder frame. */
+    val previewRatio: Float
+        get() = if (this == RATIO_XPAN) landscapeRatio else portraitRatio
 }
 
 enum class GridType(val label: String) {
     OFF("Off"),
     THIRDS("3×3"),
-    GOLDEN("Golden"),
+    GOLDEN("Phi"),
     CENTER("Cross"),
     DIAGONAL("Diag")
 }
 
 enum class DateStampFormat(val label: String) {
     OFF("Off"),
-    CLASSIC_YYMMDD("'26 12 25"),
-    DOT_DATE("26.12.25"),
-    US_SHORT("12 25 '26"),
-    YEAR_FULL("2026 12 25")
+    CLASSIC_YYMMDD("'YY MM DD"),
+    DOT_DATE("YY.MM.DD"),
+    US_SHORT("MM DD 'YY"),
+    YEAR_FULL("YYYY MM DD");
+
+    fun previewLabel(timestampMs: Long = System.currentTimeMillis()): String =
+        if (this == OFF) "Off" else ExifHelper.formatDateStamp(this, timestampMs)
+}
+
+enum class DateStampSource(val label: String) {
+    CAPTURE_TIME("Capture Date"),
+    CURRENT_TIME("Today")
 }
 
 enum class FlashMode(val label: String) {
@@ -77,12 +106,10 @@ enum class PeakingColor(val label: String, val r: Float, val g: Float, val b: Fl
 }
 
 data class ManualControlsState(
-    val isManualMode: Boolean = false,
+    val exposureMode: ExposureMode = ExposureMode.AUTO,
     val evCompensation: Float = 0f,     // -3f .. +3f stops
-    val iso: Int = 100,                 // 50 .. 3200 (0 = auto)
-    val shutterSpeedNs: Long = 8_000_000L, // e.g., 1/125s
-    val isShutterAuto: Boolean = true,
-    val isIsoAuto: Boolean = true,
+    val iso: Int = 100,                 // 50 .. 3200
+    val shutterSpeedNs: Long = 8_000_000L, // 1/125s
     val whiteBalanceKelvin: Int = 5500, // 2500 .. 8500
     val isWbAuto: Boolean = true,
     val focusDistance: Float = 0f,      // 0 = infinity, 1 = macro (normalized)
@@ -97,8 +124,12 @@ data class ManualControlsState(
     val maxShutterNs: Long = 500_000_000L, // 1/2s
     val maxFocusDiopter: Float = 10f
 ) {
+    val isManualMode: Boolean get() = exposureMode != ExposureMode.AUTO
+    val isIsoManual: Boolean get() = exposureMode == ExposureMode.MANUAL || exposureMode == ExposureMode.ISO_PRIORITY
+    val isShutterManual: Boolean get() = exposureMode == ExposureMode.MANUAL || exposureMode == ExposureMode.SHUTTER_PRIORITY
+
     fun formatShutter(): String {
-        if (isShutterAuto && !isManualMode) return "AUTO"
+        if (!isShutterManual && exposureMode == ExposureMode.AUTO) return "AUTO"
         val sec = shutterSpeedNs / 1_000_000_000.0
         return if (sec >= 0.95) {
             String.format("%.1fs", sec)
@@ -108,23 +139,29 @@ data class ManualControlsState(
         }
     }
 
-    fun formatIso(): String = if (isIsoAuto && !isManualMode) "AUTO" else iso.toString()
+    fun formatIso(): String = if (!isIsoManual && exposureMode == ExposureMode.AUTO) "AUTO" else iso.toString()
 
-    fun formatWb(): String = if (isWbAuto && !isManualMode) "AWB" else "${whiteBalanceKelvin}K"
+    fun formatWb(): String = if (isWbAuto && exposureMode == ExposureMode.AUTO) "AWB" else if (isWbAuto) "AWB" else "${whiteBalanceKelvin}K"
 
     fun formatEv(): String = if (evCompensation == 0f) "0.0" else String.format("%+.1f", evCompensation)
 
     fun formatFocus(): String {
         if (!isFocusManual) return "AF"
         if (focusDistance <= 0.04f) return "∞"
-        val meters = (0.08f / focusDistance.coerceAtLeast(0.05f)).coerceIn(0.08f, 10f)
+        val minFocusCm = (100f / maxFocusDiopter.coerceAtLeast(1f)).coerceIn(5f, 50f)
+        val meters = (minFocusCm / 100f / focusDistance.coerceAtLeast(0.05f)).coerceIn(minFocusCm / 100f, 10f)
         return if (meters < 1.0f) "${(meters * 100).toInt()}cm" else String.format("%.1fm", meters)
+    }
+
+    fun minFocusLabel(): String {
+        val cm = (100f / maxFocusDiopter.coerceAtLeast(1f)).coerceIn(5f, 50f).toInt()
+        return "MACRO ${cm}cm"
     }
 }
 
 data class CameraLensInfo(
     val id: String,
-    val label: String,       // "0.5×", "1×", "2×", "3×", "SELFIE"
+    val label: String,       // "0.5×", "1×", "2×", "3×", "FRONT"
     val focalEquivMm: Int,
     val isFront: Boolean,
     val supportsRaw: Boolean,
@@ -154,6 +191,7 @@ data class HistogramData(
 
 /**
  * Non-destructive Photo Lab edit recipe stored locally per photo or preset.
+ * Override values use `-1f` to inherit the active film stock default (so `0f` genuinely disables an effect).
  */
 data class EditRecipe(
     val filmCameraId: String = "super_raw",
@@ -167,18 +205,23 @@ data class EditRecipe(
     val saturation: Float = 0f,        // -1 .. +1
     val temperature: Float = 0f,       // -1 .. +1
     val tint: Float = 0f,              // -1 .. +1
-    val grain: Float = -1f,            // -1 = use film default, 0..1 override
-    val halation: Float = -1f,         // -1 = use film default
+    val grain: Float = -1f,            // -1 = film default, 0 = off, 0..0.65 override
+    val halation: Float = -1f,         // -1 = film default, 0 = off
     val fade: Float = 0f,              // 0 .. 0.4
-    val vignette: Float = -1f,         // -1 = use film default
-    val sharpen: Float = 0f,           // 0 .. 1
-    val lightLeak: Float = 0f,         // 0 .. 1
-    val rotationDegrees: Float = 0f,   // -45 .. +45 straighten + 90-deg turns
+    val vignette: Float = -1f,         // -1 = film default, 0 = off
+    val sharpen: Float = 0f,           // 0 .. 0.6
+    val lightLeak: Float = -1f,        // -1 = film default, 0 = off, 0..0.8 override
+    val leakSeed: Int = 0,             // deterministic random corner/angle variation
+    val dustScratches: Float = 0f,     // 0 .. 1 analog dust & hairlines
+    val removeGrain: Boolean = false,  // Dazz OFM clean mode
+    val flashGelColor: Long = 0L,      // 0 = none, ARGB tint for gel fill
+    val rotationDegrees: Float = 0f,   // -25 .. +25 straighten
     val quarterTurns: Int = 0,
     val borderStyle: BorderStyle = BorderStyle.NONE,
     val dateStampFormat: DateStampFormat = DateStampFormat.OFF,
     val lensType: LensType = LensType.NONE,
-    val cropRatio: AspectRatio? = null
+    val cropRatio: AspectRatio? = null,
+    val frameNumber: Int = 1
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("filmCameraId", filmCameraId)
@@ -198,12 +241,17 @@ data class EditRecipe(
         put("vignette", vignette.toDouble())
         put("sharpen", sharpen.toDouble())
         put("lightLeak", lightLeak.toDouble())
+        put("leakSeed", leakSeed)
+        put("dustScratches", dustScratches.toDouble())
+        put("removeGrain", removeGrain)
+        put("flashGelColor", flashGelColor)
         put("rotationDegrees", rotationDegrees.toDouble())
         put("quarterTurns", quarterTurns)
         put("borderStyle", borderStyle.name)
         put("dateStampFormat", dateStampFormat.name)
         put("lensType", lensType.name)
         put("cropRatio", cropRatio?.name ?: "")
+        put("frameNumber", frameNumber)
     }
 
     companion object {
@@ -224,7 +272,11 @@ data class EditRecipe(
             fade = json.optDouble("fade", 0.0).toFloat(),
             vignette = json.optDouble("vignette", -1.0).toFloat(),
             sharpen = json.optDouble("sharpen", 0.0).toFloat(),
-            lightLeak = json.optDouble("lightLeak", 0.0).toFloat(),
+            lightLeak = json.optDouble("lightLeak", -1.0).toFloat(),
+            leakSeed = json.optInt("leakSeed", 0),
+            dustScratches = json.optDouble("dustScratches", 0.0).toFloat(),
+            removeGrain = json.optBoolean("removeGrain", false),
+            flashGelColor = json.optLong("flashGelColor", 0L),
             rotationDegrees = json.optDouble("rotationDegrees", 0.0).toFloat(),
             quarterTurns = json.optInt("quarterTurns", 0),
             borderStyle = runCatching { BorderStyle.valueOf(json.optString("borderStyle")) }
@@ -235,7 +287,8 @@ data class EditRecipe(
                 .getOrDefault(LensType.NONE),
             cropRatio = json.optString("cropRatio", "").takeIf { it.isNotEmpty() }?.let {
                 runCatching { AspectRatio.valueOf(it) }.getOrNull()
-            }
+            },
+            frameNumber = json.optInt("frameNumber", 1)
         )
     }
 }
@@ -265,9 +318,11 @@ data class AppPreferences(
     val saveOriginalPair: Boolean = false,
     val processingMode: ProcessingMode = ProcessingMode.SUPER_RAW,
     val hdrLevel: HdrLevel = HdrLevel.LOW,
+    val jpegQuality: Int = 94,
     val soundEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val volumeKeyShutter: Boolean = true,
+    val stabilizationEnabled: Boolean = true,
     val gridType: GridType = GridType.THIRDS,
     val showHorizonLevel: Boolean = true,
     val showHistogram: Boolean = false,
@@ -276,12 +331,19 @@ data class AppPreferences(
     val peakingColor: PeakingColor = PeakingColor.AMBER,
     val zebraThreshold: Float = 0.92f,
     val dateStampFormat: DateStampFormat = DateStampFormat.OFF,
+    val dateStampOverride: Boolean = false,
+    val dateStampSource: DateStampSource = DateStampSource.CAPTURE_TIME,
     val borderStyle: BorderStyle = BorderStyle.NONE,
+    val borderOverride: Boolean = false,
+    val dustScratchesEnabled: Boolean = false,
+    val randomLightLeak: Boolean = false,
+    val removeGrain: Boolean = false,
     val mirrorFrontCamera: Boolean = true,
     val primaryDialAssignment: DialAssignment = DialAssignment.STYLE,
     val shutterWheelAssignment: DialAssignment = DialAssignment.EV,
     val favoriteCameraIds: Set<String> = setOf("super_raw", "cpm35", "fxn_r", "ccd_r", "inst_sq"),
     val hiddenCameraIds: Set<String> = emptySet(),
+    val cameraOrder: List<String> = emptyList(),
     val activeCameraId: String = "super_raw",
     val activeProfileId: String = "",
     val activeLensId: String = "none",
@@ -292,5 +354,6 @@ data class AppPreferences(
     val aspectRatio: AspectRatio = AspectRatio.RATIO_4_3,
     val flashMode: FlashMode = FlashMode.OFF,
     val selfTimer: SelfTimer = SelfTimer.OFF,
-    val videoExposureLock: Boolean = false
+    val videoExposureLock: Boolean = false,
+    val rollFrameCounter: Int = 1
 )

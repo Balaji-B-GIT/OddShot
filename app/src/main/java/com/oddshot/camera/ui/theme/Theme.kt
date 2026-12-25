@@ -16,7 +16,7 @@ import com.oddshot.camera.model.CameraBodySkin
 
 val LocalCameraSkin = staticCompositionLocalOf { CameraBodySkin.PRESETS.first() }
 
-fun Long.toComposeColor(): Color = Color(this.toULong() and 0xFFFFFFFFUL or 0xFF000000UL)
+fun Long.toComposeColor(): Color = Color((this.toULong() and 0xFFFFFFFFUL) or 0xFF000000UL)
 
 fun Color.lighten(amount: Float): Color = Color(
     red = (red + (1f - red) * amount).coerceIn(0f, 1f),
@@ -34,20 +34,22 @@ fun Color.darken(amount: Float): Color = Color(
 
 fun Color.contrastInk(): Color = if (luminance() > 0.45f) Color(0xFF141317) else Color(0xFFF6F4EF)
 
+fun Color.isLightSurface(): Boolean = luminance() > 0.45f
+
 val OddShotMono = FontFamily.Monospace
 
 val LcdLabelStyle = TextStyle(
     fontFamily = FontFamily.Monospace,
-    fontSize = 9.sp,
+    fontSize = 8.sp,
     fontWeight = FontWeight.SemiBold,
-    letterSpacing = 0.8.sp
+    letterSpacing = 0.6.sp
 )
 
 val LcdValueStyle = TextStyle(
     fontFamily = FontFamily.Monospace,
-    fontSize = 12.sp,
+    fontSize = 11.sp,
     fontWeight = FontWeight.Bold,
-    letterSpacing = 0.4.sp,
+    letterSpacing = 0.2.sp,
     fontFeatureSettings = "tnum"
 )
 
@@ -88,14 +90,17 @@ fun OddShotTheme(
     skin: CameraBodySkin,
     content: @Composable () -> Unit
 ) {
+    // Keep Material3 dark surface/onSurface high-contrast so dialogs, text fields,
+    // and sheets stay crisp even when light body skins (Retro Cream / Titanium) are active.
     val scheme = darkColorScheme(
         primary = Color(skin.accentColor),
         onPrimary = Color(skin.accentColor).contrastInk(),
         secondary = Color(skin.dialColor),
         background = Color(0xFF09090C),
-        surface = Color(skin.bodyColor),
-        onSurface = Color(skin.textColor),
-        surfaceVariant = Color(skin.topPlateColor)
+        surface = Color(0xFF16151D),
+        onSurface = Color(0xFFF6F4EF),
+        surfaceVariant = Color(0xFF23222C),
+        onSurfaceVariant = Color(0xFFC8C5BF)
     )
 
     CompositionLocalProvider(LocalCameraSkin provides skin) {

@@ -51,11 +51,13 @@ private data class DriftParticle(
 @Composable
 fun OnboardingScreen(
     selectedSkin: CameraBodySkin,
-    tiltX: Float,
-    tiltY: Float,
+    tiltSensor: com.oddshot.camera.engine.TiltSensorEngine,
     onSelectSkin: (CameraBodySkin) -> Unit,
     onBuildClick: () -> Unit
 ) {
+    val tilt by tiltSensor.state.collectAsState()
+    val tiltX = tilt.x
+    val tiltY = tilt.y
     val particles = remember {
         val rng = Random(1337)
         List(38) {

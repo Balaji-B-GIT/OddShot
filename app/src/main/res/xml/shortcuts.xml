@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_photo"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_shoot">
+        <intent
+            android:action="com.oddshot.camera.ACTION_QUICK_PHOTO"
+            android:targetPackage="com.oddshot.camera"
+            android:targetClass="com.oddshot.camera.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick_video"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_video">
+        <intent
+            android:action="com.oddshot.camera.ACTION_QUICK_VIDEO"
+            android:targetPackage="com.oddshot.camera"
+            android:targetClass="com.oddshot.camera.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick_lab"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_lab">
+        <intent
+            android:action="com.oddshot.camera.ACTION_OPEN_LAB"
+            android:targetPackage="com.oddshot.camera"
+            android:targetClass="com.oddshot.camera.MainActivity" />
+    </shortcut>
+</shortcuts>

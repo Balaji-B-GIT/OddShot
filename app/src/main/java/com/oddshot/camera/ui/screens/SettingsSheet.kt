@@ -29,12 +29,14 @@ import androidx.compose.ui.unit.sp
 import com.oddshot.camera.model.*
 import com.oddshot.camera.ui.components.TactilePillButton
 import com.oddshot.camera.ui.components.TactileSlider
+import com.oddshot.camera.ui.theme.contrastInk
 
 @Composable
 fun SettingsSheet(
     skin: CameraBodySkin,
     prefs: AppPreferences,
     onUpdatePrefs: ((AppPreferences) -> AppPreferences) -> Unit,
+    onResetAll: () -> Unit,
     onOpenCustomizer: () -> Unit,
     onClose: () -> Unit,
     onTick: () -> Unit
@@ -44,7 +46,7 @@ fun SettingsSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .fillMaxHeight(0.84f)
+            .fillMaxHeight(0.86f)
             .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
             .background(Color(0xF8121117))
             .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
@@ -82,11 +84,10 @@ fun SettingsSheet(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Spacer(Modifier.height(2.dp))
 
-            // Processing Pipeline
             SectionLabel("IMAGE PROCESSING")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ProcessingMode.entries.forEach { mode ->
@@ -100,13 +101,22 @@ fun SettingsSheet(
                     )
                 }
             }
-            Text(
-                text = prefs.processingMode.subtitle,
-                fontSize = 11.sp,
-                color = Color.White.copy(alpha = 0.55f)
-            )
+            Text(prefs.processingMode.subtitle, fontSize = 11.sp, color = Color.White.copy(alpha = 0.55f))
 
-            // HDR Level
+            SectionLabel("JPEG QUALITY")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(80, 90, 95, 100).forEach { q ->
+                    TactilePillButton(
+                        text = "$q%",
+                        active = prefs.jpegQuality == q,
+                        skin = skin,
+                        onClick = { onUpdatePrefs { it.copy(jpegQuality = q) }; onTick() },
+                        height = 30.dp,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
             SectionLabel("DYNAMIC RANGE (HDR)")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 HdrLevel.entries.forEach { lvl ->
@@ -121,7 +131,6 @@ fun SettingsSheet(
                 }
             }
 
-            // Dazz-style Save Original + Edited Pair
             SettingsToggleRow(
                 title = "Save Original + Styled Pair",
                 subtitle = "Keep a clean unstyled copy next to every film photo",
@@ -129,8 +138,42 @@ fun SettingsSheet(
                 accent = accent,
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(saveOriginalPair = v) }; onTick() }
             )
+            SettingsToggleRow(
+                title = "Optical / Video Stabilization",
+                subtitle = "Enable hardware OIS & EIS stabilization when supported",
+                checked = prefs.stabilizationEnabled,
+                accent = accent,
+                onCheckedChange = { v -> onUpdatePrefs { it.copy(stabilizationEnabled = v) }; onTick() }
+            )
+            SettingsToggleRow(
+                title = "Analog Dust & Hairline Scratches",
+                subtitle = "Subtle vintage emulsion specks on live preview & captures",
+                checked = prefs.dustScratchesEnabled,
+                accent = accent,
+                onCheckedChange = { v -> onUpdatePrefs { it.copy(dustScratchesEnabled = v) }; onTick() }
+            )
+            SettingsToggleRow(
+                title = "Randomized Light Leaks",
+                subtitle = "Shift leak corner & angle organically on every shot",
+                checked = prefs.randomLightLeak,
+                accent = accent,
+                onCheckedChange = { v -> onUpdatePrefs { it.copy(randomLightLeak = v) }; onTick() }
+            )
 
-            // Assignable Hardware Controls
+            SectionLabel("IMPORTED PHOTO TIMESTAMP SOURCE")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                DateStampSource.entries.forEach { src ->
+                    TactilePillButton(
+                        text = src.label.uppercase(),
+                        active = prefs.dateStampSource == src,
+                        skin = skin,
+                        onClick = { onUpdatePrefs { it.copy(dateStampSource = src) }; onTick() },
+                        height = 30.dp,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
             SectionLabel("TOP DIAL ASSIGNMENT")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(DialAssignment.entries) { d ->
@@ -157,17 +200,15 @@ fun SettingsSheet(
                 }
             }
 
-            // Viewfinder Tools
             SectionLabel("VIEWFINDER & PRO GUIDES")
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                GridType.entries.forEach { g ->
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(GridType.entries) { g ->
                     TactilePillButton(
                         text = g.label,
                         active = prefs.gridType == g,
                         skin = skin,
                         onClick = { onUpdatePrefs { it.copy(gridType = g) }; onTick() },
-                        height = 30.dp,
-                        modifier = Modifier.weight(1f)
+                        height = 30.dp
                     )
                 }
             }
@@ -180,8 +221,8 @@ fun SettingsSheet(
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(showHistogram = v) }; onTick() }
             )
             SettingsToggleRow(
-                title = "Horizon Spirit Level",
-                subtitle = "Gyro-driven tilt line snapping green when level",
+                title = "Horizon Spirit Level (Roll + Pitch)",
+                subtitle = "Dual-axis gyro tilt bar snapping green when level",
                 checked = prefs.showHorizonLevel,
                 accent = accent,
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(showHorizonLevel = v) }; onTick() }
@@ -226,7 +267,6 @@ fun SettingsSheet(
                 }
             }
 
-            // Feel & Audio
             SectionLabel("TACTILE & AUDIO")
             SettingsToggleRow(
                 title = "Mechanical Shutter & Dial Sounds",
@@ -244,7 +284,7 @@ fun SettingsSheet(
             )
             SettingsToggleRow(
                 title = "Volume Key Shutter",
-                subtitle = "Use hardware volume buttons to snap photos",
+                subtitle = "Use hardware volume buttons on live viewfinder",
                 checked = prefs.volumeKeyShutter,
                 accent = accent,
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(volumeKeyShutter = v) }; onTick() }
@@ -264,7 +304,6 @@ fun SettingsSheet(
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(videoExposureLock = v) }; onTick() }
             )
 
-            // Shortcut to customizer
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -285,7 +324,26 @@ fun SettingsSheet(
                 )
             }
 
-            // Privacy badge
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0x22FF3B30))
+                    .border(1.dp, Color(0x66FF3B30), RoundedCornerShape(12.dp))
+                    .clickable { onResetAll(); onTick() }
+                    .padding(12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "RESET ALL CAMERA SETTINGS",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    color = Color(0xFFFF6B6B),
+                    letterSpacing = 1.sp
+                )
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -344,7 +402,7 @@ private fun SettingsToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFF0A0A0D),
+                checkedThumbColor = accent.contrastInk(),
                 checkedTrackColor = accent
             )
         )

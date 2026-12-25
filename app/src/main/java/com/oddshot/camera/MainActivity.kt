@@ -10,6 +10,7 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -39,6 +40,9 @@ import com.oddshot.camera.engine.LutParser
 import com.oddshot.camera.engine.SoundEngine
 import com.oddshot.camera.ui.screens.*
 import com.oddshot.camera.ui.theme.OddShotTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class OverlayScreen {
     NONE,
@@ -50,6 +54,7 @@ private enum class OverlayScreen {
 class MainActivity : ComponentActivity() {
 
     private var shutterTrigger by mutableIntStateOf(0)
+    private var isViewfinderActive = true
     private lateinit var app: OddShotApp
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,13 +68,21 @@ class MainActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.statusBars())
         }
 
+        // Apply launcher shortcut action if launched directly into a mode
+        val shortcutAction = intent?.action
+        if (shortcutAction == "com.oddshot.camera.ACTION_QUICK_VIDEO") {
+            app.settings.updatePreferences { it.copy(activeCameraId = "vhs_c", onboardingCompleted = true) }
+        } else if (shortcutAction == "com.oddshot.camera.ACTION_QUICK_PHOTO") {
+            app.settings.updatePreferences { it.copy(onboardingCompleted = true) }
+        }
+
         setContent {
+            val scope = rememberCoroutineScope()
             val prefs by app.settings.preferences.collectAsState()
             val skin by app.settings.activeSkin.collectAsState()
             val savedSkins by app.settings.savedSkins.collectAsState()
             val luts by app.settings.luts.collectAsState()
             val presets by app.settings.presets.collectAsState()
-            val tilt by app.tiltSensor.state.collectAsState()
 
             var hasCameraPerm by remember {
                 mutableStateOf(
@@ -82,10 +95,30 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            var activeOverlay by remember { mutableStateOf(OverlayScreen.NONE) }
+            var activeOverlay by remember {
+                mutableStateOf(
+                    if (shortcutAction == "com.oddshot.camera.ACTION_OPEN_LAB") OverlayScreen.PHOTO_LAB
+                    else OverlayScreen.NONE
+                )
+            }
             var showShelf by remember { mutableStateOf(false) }
             var showSettings by remember { mutableStateOf(false) }
             var labSourceUri by remember { mutableStateOf<Uri?>(null) }
+
+            // Keep volume-key shutter strictly scoped to the live viewfinder!
+            SideEffect {
+                isViewfinderActive = prefs.onboardingCompleted &&
+                    activeOverlay == OverlayScreen.NONE && !showShelf && !showSettings
+            }
+
+            // Proper Android system Back button navigation
+            BackHandler(enabled = showShelf || showSettings || activeOverlay != OverlayScreen.NONE) {
+                when {
+                    showShelf -> showShelf = false
+                    showSettings -> showSettings = false
+                    activeOverlay != OverlayScreen.NONE -> activeOverlay = OverlayScreen.NONE
+                }
+            }
 
             val permLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -94,15 +127,24 @@ class MainActivity : ComponentActivity() {
                     ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                 hasAudioPerm = map[Manifest.permission.RECORD_AUDIO] == true ||
                     ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (hasCameraPerm) app.cameraController.reopenIfNeeded()
             }
 
             val requestAllPerms: () -> Unit = {
                 val list = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    list.add(Manifest.permission.READ_MEDIA_IMAGES)
-                    list.add(Manifest.permission.READ_MEDIA_VIDEO)
-                } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-                    list.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                        list.add(Manifest.permission.READ_MEDIA_IMAGES)
+                        list.add(Manifest.permission.READ_MEDIA_VIDEO)
+                        list.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                    }
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                        list.add(Manifest.permission.READ_MEDIA_IMAGES)
+                        list.add(Manifest.permission.READ_MEDIA_VIDEO)
+                    }
+                    Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
+                        list.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    }
                 }
                 permLauncher.launch(list.toTypedArray())
             }
@@ -112,13 +154,18 @@ class MainActivity : ComponentActivity() {
             ) { uri: Uri? ->
                 if (uri != null) {
                     val name = queryDisplayName(uri) ?: "Custom.cube"
-                    val res = LutParser.importToStorage(this, uri, name)
-                    res.onSuccess { meta ->
-                        app.settings.addLut(meta)
-                        app.settings.updatePreferences { it.copy(activeLutId = meta.id) }
-                        Toast.makeText(this, "Imported LUT: ${meta.name}", Toast.LENGTH_SHORT).show()
-                    }.onFailure { err ->
-                        Toast.makeText(this, "LUT import failed: ${err.message}", Toast.LENGTH_LONG).show()
+                    // Parse multi-MB .cube file strictly off the UI thread
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            LutParser.importToStorage(this@MainActivity, uri, name)
+                        }
+                        res.onSuccess { meta ->
+                            app.settings.addLut(meta)
+                            app.settings.updatePreferences { it.copy(activeLutId = meta.id) }
+                            Toast.makeText(this@MainActivity, "Imported LUT: ${meta.name}", Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            Toast.makeText(this@MainActivity, "LUT import failed: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }
@@ -132,11 +179,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Sync engine settings when preferences change
-            LaunchedEffect(prefs.soundEnabled, prefs.hapticsEnabled, prefs.mirrorFrontCamera) {
+            LaunchedEffect(
+                prefs.soundEnabled,
+                prefs.hapticsEnabled,
+                prefs.mirrorFrontCamera,
+                prefs.jpegQuality,
+                prefs.stabilizationEnabled
+            ) {
                 app.soundEngine.enabled = prefs.soundEnabled
                 app.hapticsEngine.enabled = prefs.hapticsEnabled
                 app.cameraController.setMirrorFront(prefs.mirrorFrontCamera)
+                app.cameraController.setJpegQuality(prefs.jpegQuality)
+                app.cameraController.setStabilizationEnabled(prefs.stabilizationEnabled)
             }
 
             OddShotTheme(skin = skin) {
@@ -144,8 +198,7 @@ class MainActivity : ComponentActivity() {
                     if (!prefs.onboardingCompleted) {
                         OnboardingScreen(
                             selectedSkin = skin,
-                            tiltX = tilt.x,
-                            tiltY = tilt.y,
+                            tiltSensor = app.tiltSensor,
                             onSelectSkin = { chosen ->
                                 app.settings.setActiveSkin(chosen)
                                 app.soundEngine.play(SoundEngine.SoundKey.DIAL_TICK, 0.7f)
@@ -163,7 +216,7 @@ class MainActivity : ComponentActivity() {
                             skin = skin,
                             prefs = prefs,
                             luts = luts,
-                            tiltState = tilt,
+                            tiltSensor = app.tiltSensor,
                             hasCameraPermission = hasCameraPerm,
                             hasAudioPermission = hasAudioPerm,
                             cameraController = app.cameraController,
@@ -183,7 +236,7 @@ class MainActivity : ComponentActivity() {
                             }
                         )
 
-                        // Vintage Camera, Lens, LUT & Frame Shelf bottom drawer
+                        // Film & Optics Shelf bottom drawer
                         AnimatedVisibility(
                             visible = showShelf,
                             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
@@ -209,7 +262,10 @@ class MainActivity : ComponentActivity() {
                                             app.settings.updatePreferences {
                                                 it.copy(
                                                     activeCameraId = cam.id,
-                                                    activeProfileId = cam.profiles.firstOrNull()?.id ?: ""
+                                                    activeProfileId = cam.profiles.firstOrNull()?.id ?: "",
+                                                    aspectRatio = cam.defaultAspectRatio,
+                                                    borderOverride = false,
+                                                    dateStampOverride = false
                                                 )
                                             }
                                             app.soundEngine.play(SoundEngine.SoundKey.FILM_WIND, 0.72f)
@@ -227,8 +283,25 @@ class MainActivity : ComponentActivity() {
                                         onToggleHidden = { cid ->
                                             app.settings.updatePreferences {
                                                 val s = it.hiddenCameraIds.toMutableSet()
-                                                if (!s.add(cid)) s.remove(cid)
+                                                if (s.contains(cid)) {
+                                                    s.remove(cid)
+                                                } else if (com.oddshot.camera.model.FilmCameraCatalog.ALL.size - s.size > 1) {
+                                                    s.add(cid)
+                                                }
                                                 it.copy(hiddenCameraIds = s)
+                                            }
+                                        },
+                                        onMoveCamera = { cid, delta ->
+                                            app.settings.updatePreferences { p ->
+                                                val ids = com.oddshot.camera.model.FilmCameraCatalog.ALL.map { it.id }
+                                                val ordered = (p.cameraOrder.filter { it in ids } + ids.filter { it !in p.cameraOrder }).toMutableList()
+                                                val idx = ordered.indexOf(cid)
+                                                val nextIdx = (idx + delta).coerceIn(0, ordered.lastIndex)
+                                                if (idx >= 0 && nextIdx != idx) {
+                                                    ordered.removeAt(idx)
+                                                    ordered.add(nextIdx, cid)
+                                                }
+                                                p.copy(cameraOrder = ordered)
                                             }
                                         },
                                         onSelectLens = { lens ->
@@ -240,6 +313,9 @@ class MainActivity : ComponentActivity() {
                                         onSelectLut = { id ->
                                             app.settings.updatePreferences { it.copy(activeLutId = id) }
                                         },
+                                        onDeleteLut = { id ->
+                                            app.settings.removeLut(id)
+                                        },
                                         onImportLutClick = {
                                             lutPicker.launch(arrayOf("*/*"))
                                         },
@@ -250,10 +326,19 @@ class MainActivity : ComponentActivity() {
                                             app.settings.updatePreferences { it.copy(filmIntensity = v) }
                                         },
                                         onSelectBorder = { bs ->
-                                            app.settings.updatePreferences { it.copy(borderStyle = bs) }
+                                            app.settings.updatePreferences { it.copy(borderStyle = bs, borderOverride = true) }
                                         },
                                         onSelectDateStamp = { fmt ->
-                                            app.settings.updatePreferences { it.copy(dateStampFormat = fmt) }
+                                            app.settings.updatePreferences { it.copy(dateStampFormat = fmt, dateStampOverride = true) }
+                                        },
+                                        onToggleDust = { v ->
+                                            app.settings.updatePreferences { it.copy(dustScratchesEnabled = v) }
+                                        },
+                                        onToggleRandomLeak = { v ->
+                                            app.settings.updatePreferences { it.copy(randomLightLeak = v) }
+                                        },
+                                        onToggleRemoveGrain = { v ->
+                                            app.settings.updatePreferences { it.copy(removeGrain = v) }
                                         },
                                         onClose = { showShelf = false },
                                         onTick = {
@@ -287,6 +372,10 @@ class MainActivity : ComponentActivity() {
                                         skin = skin,
                                         prefs = prefs,
                                         onUpdatePrefs = { app.settings.updatePreferences(it) },
+                                        onResetAll = {
+                                            app.settings.resetAllPreferences()
+                                            Toast.makeText(this@MainActivity, "Settings reset to defaults", Toast.LENGTH_SHORT).show()
+                                        },
                                         onOpenCustomizer = { activeOverlay = OverlayScreen.CUSTOMIZER },
                                         onClose = { showSettings = false },
                                         onTick = {
@@ -298,7 +387,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // Full-screen 3D Camera Customizer (bouncy spring morph transition)
+                        // 3D Camera Customizer
                         AnimatedVisibility(
                             visible = activeOverlay == OverlayScreen.CUSTOMIZER,
                             enter = scaleIn(initialScale = 0.88f, animationSpec = spring(dampingRatio = 0.62f, stiffness = 360f)) + fadeIn(),
@@ -307,10 +396,10 @@ class MainActivity : ComponentActivity() {
                             CustomizerScreen(
                                 skin = skin,
                                 savedSkins = savedSkins,
-                                tiltX = tilt.x,
-                                tiltY = tilt.y,
+                                tiltSensor = app.tiltSensor,
                                 onSkinChange = { app.settings.setActiveSkin(it) },
                                 onSaveCustomSkin = { app.settings.saveCustomSkin(it) },
+                                onDeleteCustomSkin = { app.settings.deleteCustomSkin(it) },
                                 onDone = {
                                     app.soundEngine.play(SoundEngine.SoundKey.MORPH_WHOOSH, 0.75f)
                                     app.hapticsEngine.toggleClick()
@@ -389,7 +478,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val prefs = app.settings.preferences.value
-        if (prefs.volumeKeyShutter && prefs.onboardingCompleted &&
+        if (prefs.volumeKeyShutter && isViewfinderActive &&
             (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
         ) {
             shutterTrigger++
