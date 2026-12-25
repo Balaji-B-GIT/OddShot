@@ -105,10 +105,14 @@ class MainActivity : ComponentActivity() {
             var showSettings by remember { mutableStateOf(false) }
             var labSourceUri by remember { mutableStateOf<Uri?>(null) }
 
-            // Keep volume-key shutter strictly scoped to the live viewfinder!
+            // Keep volume-key shutter strictly scoped to the live viewfinder & sync nav bar ink!
             SideEffect {
                 isViewfinderActive = prefs.onboardingCompleted &&
                     activeOverlay == OverlayScreen.NONE && !showShelf && !showSettings
+                val lightNav = prefs.onboardingCompleted &&
+                    activeOverlay == OverlayScreen.NONE && !showShelf && !showSettings &&
+                    com.oddshot.camera.ui.theme.isLightColor(skin.bodyColor)
+                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = lightNav
             }
 
             // Proper Android system Back button navigation

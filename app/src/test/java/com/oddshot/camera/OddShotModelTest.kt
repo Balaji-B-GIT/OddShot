@@ -8,14 +8,39 @@ import org.junit.Test
 class OddShotModelTest {
 
     @Test
-    fun cameraCatalogContains18DistinctCamerasIncludingVideo() {
+    fun cameraCatalogContains30PhotoFirstCamerasWithVibeLabels() {
         val all = FilmCameraCatalog.ALL
-        assertEquals(18, all.size)
+        assertEquals(30, all.size)
         assertEquals(all.size, all.map { it.id }.toSet().size)
+        assertEquals(28, FilmCameraCatalog.PHOTO_CAMERAS.size)
+        assertEquals(2, FilmCameraCatalog.VIDEO_CAMERAS.size)
+        // Photo cameras must come first so OddShot stays photo-first
+        assertTrue(all.take(28).none { it.isVideoCamera })
+        assertTrue(all.all { it.vibeLabel.isNotBlank() })
         assertTrue(all.any { it.isVideoCamera })
         assertTrue(all.any { it.isMonochrome })
         assertTrue(all.any { it.defaultBorder == BorderStyle.POLAROID_SQUARE })
         assertTrue(all.any { it.defaultBorder == BorderStyle.FILM_35MM })
+        // Simple Auto mode must be the default for normal users
+        assertFalse(AppPreferences().proModeEnabled)
+    }
+
+    @Test
+    fun fragmentShaderUsesHighPrecisionAndNoHarshScratchLines() {
+        val frag = com.oddshot.camera.engine.FilmShaderEngine.FRAGMENT_SHADER_OES
+        assertTrue(frag.contains("precision highp float;"))
+        assertTrue(frag.contains("gl_FragCoord.xy"))
+        assertTrue(frag.contains("grainHash("))
+        assertFalse(frag.contains("scratchX < 0.0018"))
+        assertFalse(frag.contains("smoothstep(1.03, 0.94"))
+        assertFalse(frag.contains("smoothstep(0.92, 0.24"))
+        assertFalse(frag.contains("smoothstep(0.85, 0.0"))
+        assertFalse(frag.contains("smoothstep(0.75, 0.0"))
+        assertFalse(frag.contains("smoothstep(0.32, 0.05"))
+        val stillCam = FilmCameraCatalog.byId("cpm35")
+        val u = com.oddshot.camera.engine.FilmShaderUniforms.fromCamera(stillCam, null)
+        assertEquals(0f, u.scanlines, 0.0001f)
+        assertEquals(0f, u.gateWeave, 0.0001f)
     }
 
     @Test

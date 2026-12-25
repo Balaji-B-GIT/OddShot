@@ -46,6 +46,7 @@ data class FilmShaderUniforms(
     val peakingG: Float = 0.7f,
     val peakingB: Float = 0.1f,
     val doubleExpAlpha: Float = 0f,
+    val doubleExpAspect: Float = 0.75f,
     val flashGelR: Float = 1f,
     val flashGelG: Float = 1f,
     val flashGelB: Float = 1f,
@@ -67,6 +68,7 @@ data class FilmShaderUniforms(
             showPeaking: Boolean = false,
             peakingColor: PeakingColor = PeakingColor.AMBER,
             doubleExpAlpha: Float = 0f,
+            doubleExpAspect: Float = 0.75f,
             evBias: Float = 0f,
             removeGrain: Boolean = false,
             dust: Float = 0f,
@@ -105,8 +107,8 @@ data class FilmShaderUniforms(
                 lightLeakHue = camera.lightLeakHue,
                 leakSeed = (leakSeed % 17).toFloat(),
                 dust = dust.coerceIn(0f, 1f),
-                scanlines = camera.scanlines,
-                gateWeave = camera.gateWeave,
+                scanlines = if (camera.isVideoCamera) camera.scanlines else 0f,
+                gateWeave = if (camera.isVideoCamera) camera.gateWeave else 0f,
                 filmIntensity = filmIntensity.coerceIn(0f, 1f),
                 lutIntensity = if (lutSize > 1f) lutIntensity.coerceIn(0f, 1f) else 0f,
                 lutSize = lutSize,
@@ -118,6 +120,7 @@ data class FilmShaderUniforms(
                 peakingG = peakingColor.g,
                 peakingB = peakingColor.b,
                 doubleExpAlpha = doubleExpAlpha,
+                doubleExpAspect = doubleExpAspect.coerceIn(0.3f, 3.0f),
                 flashGelR = gelR,
                 flashGelG = gelG,
                 flashGelB = gelB,
@@ -134,29 +137,35 @@ object FilmShaderEngine {
     const val VERTEX_SHADER = """
         attribute vec4 aPosition;
         attribute vec4 aTexCoord;
-        uniform mat4 uTexMatrix;
         uniform vec2 uScale;
-        varying vec2 vTexCoord;
+        varying vec2 vCenteredUv;
         varying vec2 vScreenUv;
         void main() {
             gl_Position = aPosition;
             vScreenUv = aTexCoord.xy;
-            vec2 centered = (aTexCoord.xy - 0.5) * uScale + 0.5;
-            vTexCoord = (uTexMatrix * vec4(centered, 0.0, 1.0)).xy;
+            vCenteredUv = (aTexCoord.xy - 0.5) * uScale + 0.5;
         }
     """
 
     /**
-     * Real-time GLSL ES 2.0 film emulation shader — matches ImageProcessor grading order 1:1.
+     * Real-time GLSL ES 2.0 film emulation shader:
+     * - Conditional highp float precision + wrapped coordinate hash noise (zero lines/banding even on mediump!).
+     * - Strict GLSL ES 1.00 smoothstep(low, high, x) ordering everywhere (no UB on Mali/PowerVR/Exynos).
+     * - Applies optical distortion (fisheye, CA, prism, gate weave) in screen-aligned space BEFORE uTexMatrix.
      */
     const val FRAGMENT_SHADER_OES = """
         #extension GL_OES_EGL_image_external : require
+        #ifdef GL_FRAGMENT_PRECISION_HIGH
+        precision highp float;
+        #else
         precision mediump float;
+        #endif
 
         uniform samplerExternalOES uTexture;
         uniform sampler2D uLutTexture;
         uniform sampler2D uDoubleExpTex;
 
+        uniform mat4 uTexMatrix;
         uniform vec2 uTexelSize;
         uniform float uTime;
         uniform float uExposure;
@@ -188,18 +197,24 @@ object FilmShaderEngine {
         uniform int uShowPeaking;
         uniform vec3 uPeakingColor;
         uniform float uDoubleExpAlpha;
+        uniform float uDoubleExpAspect;
         uniform vec3 uFlashGel;
         uniform float uFlashGelStrength;
         uniform float uHdrAmount;
         uniform float uAspect;
 
-        varying vec2 vTexCoord;
+        varying vec2 vCenteredUv;
         varying vec2 vScreenUv;
 
-        float hash12(vec2 p) {
-            vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-            p3 += dot(p3, p3.yzx + 33.33);
-            return fract((p3.x + p3.y) * p3.z);
+        // Isotropic per-pixel hash noise safe on both highp and mediump GPUs (zero diagonal lines!)
+        float grainHash(vec2 p, float seed) {
+            vec2 q = fract(p * vec2(0.1031, 0.1030) + seed * 0.1731);
+            q += dot(q, q.yx + 33.33);
+            return fract((q.x + q.y) * q.x);
+        }
+
+        vec2 toSensorUv(vec2 centeredUv) {
+            return clamp((uTexMatrix * vec4(centeredUv, 0.0, 1.0)).xy, 0.001, 0.999);
         }
 
         vec3 applyLut(vec3 col) {
@@ -227,7 +242,6 @@ object FilmShaderEngine {
 
         vec2 distortFisheye(vec2 uv) {
             vec2 p = uv * 2.0 - 1.0;
-            // Aspect-corrected circular barrel distortion
             p.x *= min(uAspect, 1.0);
             p.y /= max(uAspect, 1.0);
             float r = max(length(p), 0.0001);
@@ -241,47 +255,46 @@ object FilmShaderEngine {
 
         void main() {
             vec2 screenUv = vScreenUv;
-            vec2 uv = vTexCoord;
+            vec2 sampleCenter = vCenteredUv;
 
-            // Optional 8mm/VHS gate weave micro-motion
+            // Optional 8mm/VHS gate weave micro-motion in true screen-aligned space
             if (uGateWeave > 0.001) {
                 float wx = (sin(uTime * 19.0) * 0.5 + sin(uTime * 47.0) * 0.5) * 0.0028 * uGateWeave;
                 float wy = (cos(uTime * 23.0) * 0.5 + sin(uTime * 31.0) * 0.5) * 0.0036 * uGateWeave;
-                uv += vec2(wx, wy);
+                sampleCenter += vec2(wx, wy);
             }
 
-            // Aspect-corrected circular Fisheye mask
+            // Aspect-corrected circular Fisheye mask + aligned barrel distortion
             float fisheyeMask = 1.0;
             if (uLensMode == 1) {
                 vec2 d = screenUv * 2.0 - 1.0;
                 d.x *= min(uAspect, 1.0);
                 d.y /= max(uAspect, 1.0);
                 float rad = length(d);
-                fisheyeMask = smoothstep(1.03, 0.94, rad);
+                fisheyeMask = 1.0 - smoothstep(0.94, 1.03, rad);
                 vec2 delta = (distortFisheye(screenUv) - screenUv);
-                uv = clamp(uv + delta * 0.72, 0.001, 0.999);
+                sampleCenter += delta * 0.72;
             }
 
-            // Chromatic aberration
+            // Chromatic aberration (screen-space radial shift transformed cleanly via uTexMatrix!)
             vec2 dir = screenUv - 0.5;
             float dist = length(dir);
+            vec2 uv = toSensorUv(sampleCenter);
             vec3 rawCol;
             if (uChromaticAberration > 0.001) {
-                vec2 shift = dir * uChromaticAberration * 0.012 * dist;
-                float rC = texture2D(uTexture, clamp(uv + shift, 0.001, 0.999)).r;
-                float gC = texture2D(uTexture, clamp(uv, 0.001, 0.999)).g;
-                float bC = texture2D(uTexture, clamp(uv - shift, 0.001, 0.999)).b;
+                vec2 shift = dir * uChromaticAberration * 0.011 * dist;
+                float rC = texture2D(uTexture, toSensorUv(sampleCenter + shift)).r;
+                float gC = texture2D(uTexture, uv).g;
+                float bC = texture2D(uTexture, toSensorUv(sampleCenter - shift)).b;
                 rawCol = vec3(rC, gC, bC);
             } else {
-                rawCol = texture2D(uTexture, clamp(uv, 0.001, 0.999)).rgb;
+                rawCol = texture2D(uTexture, uv).rgb;
             }
 
-            // Prism tri-split refraction lens
+            // Prism tri-split refraction lens (screen-aligned offsets!)
             if (uLensMode == 3) {
-                vec2 off1 = vec2(0.032, 0.014);
-                vec2 off2 = vec2(-0.028, -0.018);
-                vec3 p1 = texture2D(uTexture, clamp(uv + off1, 0.001, 0.999)).rgb;
-                vec3 p2 = texture2D(uTexture, clamp(uv + off2, 0.001, 0.999)).rgb;
+                vec3 p1 = texture2D(uTexture, toSensorUv(sampleCenter + vec2(0.032, 0.014))).rgb;
+                vec3 p2 = texture2D(uTexture, toSensorUv(sampleCenter + vec2(-0.028, -0.018))).rgb;
                 rawCol = mix(rawCol, (rawCol * 0.54 + p1 * 0.25 + p2 * 0.21), 0.78);
             }
 
@@ -290,10 +303,10 @@ object FilmShaderEngine {
             float effectiveBloom = uBloom + (uLensMode == 5 ? 0.28 : 0.0);
             if (effectiveBloom > 0.01 || uHalation > 0.01 || uLensMode == 2) {
                 vec2 o = uTexelSize * 3.5;
-                vec3 s1 = texture2D(uTexture, clamp(uv + vec2(o.x, o.y), 0.001, 0.999)).rgb;
-                vec3 s2 = texture2D(uTexture, clamp(uv + vec2(-o.x, o.y), 0.001, 0.999)).rgb;
-                vec3 s3 = texture2D(uTexture, clamp(uv + vec2(o.x, -o.y), 0.001, 0.999)).rgb;
-                vec3 s4 = texture2D(uTexture, clamp(uv + vec2(-o.x, -o.y), 0.001, 0.999)).rgb;
+                vec3 s1 = texture2D(uTexture, toSensorUv(sampleCenter + vec2(o.x, o.y))).rgb;
+                vec3 s2 = texture2D(uTexture, toSensorUv(sampleCenter + vec2(-o.x, o.y))).rgb;
+                vec3 s3 = texture2D(uTexture, toSensorUv(sampleCenter + vec2(o.x, -o.y))).rgb;
+                vec3 s4 = texture2D(uTexture, toSensorUv(sampleCenter + vec2(-o.x, -o.y))).rgb;
                 bloomSum = (s1 + s2 + s3 + s4) * 0.25;
             }
 
@@ -308,19 +321,21 @@ object FilmShaderEngine {
             // Starburst 4-point cross specular flare
             if (uLensMode == 2) {
                 vec2 st = uTexelSize * 10.0;
-                vec3 sx = texture2D(uTexture, clamp(uv + vec2(st.x, st.y), 0.001, 0.999)).rgb
-                        + texture2D(uTexture, clamp(uv - vec2(st.x, st.y), 0.001, 0.999)).rgb
-                        + texture2D(uTexture, clamp(uv + vec2(st.x, -st.y), 0.001, 0.999)).rgb
-                        + texture2D(uTexture, clamp(uv + vec2(-st.x, st.y), 0.001, 0.999)).rgb;
+                vec3 sx = texture2D(uTexture, toSensorUv(sampleCenter + vec2(st.x, st.y))).rgb
+                        + texture2D(uTexture, toSensorUv(sampleCenter - vec2(st.x, st.y))).rgb
+                        + texture2D(uTexture, toSensorUv(sampleCenter + vec2(st.x, -st.y))).rgb
+                        + texture2D(uTexture, toSensorUv(sampleCenter + vec2(-st.x, st.y))).rgb;
                 sx *= 0.25;
                 float flareMask = smoothstep(0.68, 0.98, luma(sx));
                 col += sx * flareMask * 0.55;
             }
 
-            // Double Exposure ghost overlay (flip Y because Android Bitmap origin is top-left)
+            // Double Exposure ghost overlay with aspect center-crop (flip Y for Android Bitmap origin)
             if (uDoubleExpAlpha > 0.001) {
-                vec2 ghostUv = vec2(screenUv.x, 1.0 - screenUv.y);
-                vec3 prev = texture2D(uDoubleExpTex, clamp(ghostUv, 0.0, 1.0)).rgb;
+                float sxG = uAspect < uDoubleExpAspect ? (uAspect / uDoubleExpAspect) : 1.0;
+                float syG = uAspect > uDoubleExpAspect ? (uDoubleExpAspect / uAspect) : 1.0;
+                vec2 gUv = (vec2(screenUv.x, 1.0 - screenUv.y) - 0.5) * vec2(sxG, syG) + 0.5;
+                vec3 prev = texture2D(uDoubleExpTex, clamp(gUv, 0.0, 1.0)).rgb;
                 vec3 screenBlend = 1.0 - (1.0 - col) * (1.0 - prev);
                 col = mix(col, screenBlend, uDoubleExpAlpha);
             }
@@ -388,8 +403,8 @@ object FilmShaderEngine {
             if (uLightLeak > 0.01) {
                 vec2 corner1 = vec2(fract(uLeakSeed * 0.37) > 0.5 ? 0.96 : 0.04, 0.14 + fract(uLeakSeed * 0.23) * 0.65);
                 vec2 corner2 = vec2(1.0 - corner1.x, 1.0 - corner1.y);
-                float leakGrad = smoothstep(0.85, 0.0, length(screenUv - corner1));
-                float leakGrad2 = smoothstep(0.75, 0.0, length(screenUv - corner2)) * 0.42;
+                float leakGrad = 1.0 - smoothstep(0.0, 0.85, length(screenUv - corner1));
+                float leakGrad2 = (1.0 - smoothstep(0.0, 0.75, length(screenUv - corner2))) * 0.42;
                 vec3 warm = vec3(1.0, 0.34, 0.08);
                 vec3 amber = vec3(1.0, 0.68, 0.16);
                 vec3 magenta = vec3(1.0, 0.28, 0.64);
@@ -400,31 +415,34 @@ object FilmShaderEngine {
                 graded = 1.0 - (1.0 - clamp(graded, 0.0, 1.0)) * (1.0 - leakCol * (leakGrad + leakGrad2) * uLightLeak * 0.72);
             }
 
-            // Animated organic film grain
+            // Isotropic per-pixel silver-halide grain (wrapped coords -> zero diagonal/row/column lines!)
             if (uGrain > 0.005) {
-                float n1 = hash12(screenUv * 420.0 + vec2(fract(uTime * 13.7), fract(uTime * 7.3)) * 100.0);
-                float n2 = hash12(screenUv * 210.0 + vec2(fract(uTime * 5.1), fract(uTime * 11.9)) * 77.0);
-                float gNoise = (n1 * 0.65 + n2 * 0.35 - 0.5) * uGrain * 0.55;
-                graded += gNoise;
+                vec2 px = mod(gl_FragCoord.xy, 128.0);
+                float seedA = mod(floor(uTime * 15.0) * 0.317, 17.0);
+                float seedB = mod(floor(uTime * 15.0) * 0.619 + 5.13, 19.0);
+                float nA = grainHash(px, seedA);
+                float nB = grainHash(px + vec2(37.2, 19.8), seedB);
+                float tri = (nA + nB - 1.0);
+                float midMask = clamp(1.0 - abs(postLum - 0.5) * 1.15, 0.32, 1.0);
+                graded += tri * uGrain * 0.14 * midMask;
             }
 
-            // Subtle analog dust specks & fine film hairlines
+            // Subtle soft dust specks (no distracting vertical scratch lines on live viewfinder)
             if (uDust > 0.01) {
-                float tick = floor(uTime * 3.0);
-                float dustCell = hash12(floor(screenUv * 120.0) + vec2(tick, tick * 0.37));
-                if (dustCell > 0.9965) {
-                    graded = mix(graded, vec3(0.95, 0.92, 0.86), uDust * 0.55);
-                }
-                float scratchX = abs(screenUv.x - fract(sin(tick * 12.9898) * 43758.5453));
-                if (scratchX < 0.0018 && hash12(vec2(tick, 9.1)) > 0.55) {
-                    graded = mix(graded, vec3(0.92, 0.88, 0.82), uDust * 0.25);
+                float tick = mod(floor(uTime * 2.5), 41.0);
+                vec2 cell = floor(screenUv * 96.0);
+                float dustCell = grainHash(cell, tick);
+                if (dustCell > 0.9972) {
+                    vec2 local = fract(screenUv * 96.0) - 0.5;
+                    float speck = 1.0 - smoothstep(0.05, 0.32, length(local));
+                    graded = mix(graded, vec3(0.95, 0.92, 0.86), speck * uDust * 0.42);
                 }
             }
 
-            // CRT / VHS scanlines
+            // Soft pixel-aligned CRT / VHS scanlines (camcorder presets only, zero moire)
             if (uScanlines > 0.01) {
-                float scan = sin(screenUv.y * 540.0 + uTime * 8.0) * 0.5 + 0.5;
-                graded *= (1.0 - uScanlines * 0.20 * scan);
+                float scan = sin(mod(gl_FragCoord.y, 8.0) * 0.78539816 + uTime * 3.0) * 0.5 + 0.5;
+                graded *= (1.0 - uScanlines * 0.12 * scan);
             }
 
             // Blend film simulation intensity
@@ -433,10 +451,10 @@ object FilmShaderEngine {
             // Apply 3D LUT (same order as ImageProcessor)
             col = applyLut(col);
 
-            // Vignette (outer optical falloff last)
+            // Vignette (outer optical falloff last, valid GLSL smoothstep ordering!)
             if (uVignette > 0.005) {
-                float vig = smoothstep(0.92, 0.24, dist * (0.95 + uVignette * 0.55));
-                col *= mix(1.0 - uVignette * 0.85, 1.0, vig);
+                float vig = 1.0 - smoothstep(0.24, 0.92, dist * (0.95 + uVignette * 0.55));
+                col *= mix(1.0 - uVignette * 0.78, 1.0, vig);
             }
 
             // Fisheye circular optical border
@@ -445,14 +463,14 @@ object FilmShaderEngine {
             // Sobel Focus Peaking overlay (viewfinder-only)
             if (uShowPeaking == 1) {
                 vec2 px = uTexelSize * 1.4;
-                float lTL = luma(texture2D(uTexture, clamp(uv + vec2(-px.x, -px.y), 0.001, 0.999)).rgb);
-                float lT  = luma(texture2D(uTexture, clamp(uv + vec2( 0.0,  -px.y), 0.001, 0.999)).rgb);
-                float lTR = luma(texture2D(uTexture, clamp(uv + vec2( px.x, -px.y), 0.001, 0.999)).rgb);
-                float lL  = luma(texture2D(uTexture, clamp(uv + vec2(-px.x,  0.0),  0.001, 0.999)).rgb);
-                float lR  = luma(texture2D(uTexture, clamp(uv + vec2( px.x,  0.0),  0.001, 0.999)).rgb);
-                float lBL = luma(texture2D(uTexture, clamp(uv + vec2(-px.x,  px.y), 0.001, 0.999)).rgb);
-                float lB  = luma(texture2D(uTexture, clamp(uv + vec2( 0.0,   px.y), 0.001, 0.999)).rgb);
-                float lBR = luma(texture2D(uTexture, clamp(uv + vec2( px.x,  px.y), 0.001, 0.999)).rgb);
+                float lTL = luma(texture2D(uTexture, toSensorUv(sampleCenter + vec2(-px.x, -px.y))).rgb);
+                float lT  = luma(texture2D(uTexture, toSensorUv(sampleCenter + vec2( 0.0,  -px.y))).rgb);
+                float lTR = luma(texture2D(uTexture, toSensorUv(sampleCenter + vec2( px.x, -px.y))).rgb);
+                float lL  = luma(texture2D(uTexture, toSensorUv(sampleCenter + vec2(-px.x,  0.0))).rgb);
+                float lR  = luma(texture2D(uTexture, toSensorUv(sampleCenter + vec2( px.x,  0.0))).rgb);
+                float lBL = luma(texture2D(uTexture, toSensorUv(sampleCenter + vec2(-px.x,  px.y))).rgb);
+                float lB  = luma(texture2D(uTexture, toSensorUv(sampleCenter + vec2( 0.0,   px.y))).rgb);
+                float lBR = luma(texture2D(uTexture, toSensorUv(sampleCenter + vec2( px.x,  px.y))).rgb);
                 float gx = -lTL - 2.0*lL - lBL + lTR + 2.0*lR + lBR;
                 float gy = -lTL - 2.0*lT - lTR + lBL + 2.0*lB + lBR;
                 float edge = sqrt(gx*gx + gy*gy);
@@ -464,9 +482,12 @@ object FilmShaderEngine {
 
             // Exposure Zebra Stripes warning overlay
             if (uShowZebras == 1 && rawLuma >= uZebraThreshold) {
-                float stripe = step(0.5, fract((gl_FragCoord.x + gl_FragCoord.y) * 0.08 + uTime * 2.0));
+                float stripe = step(0.5, fract((mod(gl_FragCoord.x + gl_FragCoord.y, 128.0)) * 0.08 + uTime * 2.0));
                 col = mix(col, vec3(1.0, 0.25, 0.15), stripe * 0.65);
             }
+
+            // Ultra-subtle isotropic 8-bit anti-banding dither (no diagonal waves!)
+            col += (grainHash(mod(gl_FragCoord.xy, 64.0), 1.37) - 0.5) * (1.0 / 255.0);
 
             gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
         }

@@ -201,6 +201,34 @@ fun CameraIllustration3D(
                 strokeWidth = 1.5f
             )
 
+            if (skin.finish == SurfaceFinish.ANODIZED) {
+                var by = top + 6f
+                var row = 0
+                while (by < top + camH - 6f) {
+                    drawLine(
+                        color = if (row % 2 == 0) Color.White.copy(alpha = 0.04f) else Color.Black.copy(alpha = 0.035f),
+                        start = Offset(left + 4f, by),
+                        end = Offset(left + camW - 4f, by),
+                        strokeWidth = 1.1f
+                    )
+                    by += 5f
+                    row++
+                }
+            }
+            if (skin.finish == SurfaceFinish.GLOSS) {
+                val gShift = tiltX * camW * 0.16f
+                drawLine(
+                    brush = Brush.linearGradient(
+                        listOf(Color.Transparent, Color.White.copy(alpha = 0.24f), Color.Transparent),
+                        start = Offset(left + camW * 0.15f + gShift, top),
+                        end = Offset(left + camW * 0.52f + gShift, top + camH)
+                    ),
+                    start = Offset(left + camW * 0.12f + gShift, top + 6f),
+                    end = Offset(left + camW * 0.55f + gShift, top + camH - 6f),
+                    strokeWidth = camW * 0.09f
+                )
+            }
+
             // Dynamic tilt specular light sheen across entire camera body
             drawRoundRect(
                 brush = Brush.radialGradient(
@@ -212,6 +240,19 @@ fun CameraIllustration3D(
                 size = Size(camW, camH),
                 cornerRadius = CornerRadius(r)
             )
+
+            // Four subtle corner rivets matching live camera chassis
+            val sr = camH * 0.022f
+            val rivets = listOf(
+                Offset(left + camW * 0.045f, top + plateH + camH * 0.06f),
+                Offset(left + camW * 0.955f, top + plateH + camH * 0.06f),
+                Offset(left + camW * 0.045f, top + camH * 0.92f),
+                Offset(left + camW * 0.955f, top + camH * 0.92f)
+            )
+            rivets.forEach { pt ->
+                drawCircle(Color.Black.copy(alpha = 0.45f), sr + 1f, pt + Offset(0f, 1f))
+                drawCircle(Color(0xFF7D7B84), sr, pt)
+            }
 
             // Subtle anodized rim highlight
             drawRoundRect(

@@ -32,9 +32,16 @@ fun Color.darken(amount: Float): Color = Color(
     alpha = alpha
 )
 
-fun Color.contrastInk(): Color = if (luminance() > 0.45f) Color(0xFF141317) else Color(0xFFF6F4EF)
+fun Color.contrastInk(): Color {
+    val l = luminance()
+    val darkContrast = (l + 0.05f) / (Color(0xFF141317).luminance() + 0.05f)
+    val lightContrast = (Color(0xFFF6F4EF).luminance() + 0.05f) / (l + 0.05f)
+    return if (darkContrast >= lightContrast) Color(0xFF141317) else Color(0xFFF6F4EF)
+}
 
-fun Color.isLightSurface(): Boolean = luminance() > 0.45f
+fun Color.isLightSurface(): Boolean = luminance() > 0.36f
+
+fun isLightColor(argb: Long): Boolean = Color(argb).isLightSurface()
 
 val OddShotMono = FontFamily.Monospace
 

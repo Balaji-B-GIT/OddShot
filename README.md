@@ -1,48 +1,26 @@
 # OddShot
 
-A tactile, 3D-inspired pro & vintage film camera built natively for Android (**Kotlin + Jetpack Compose + Camera2 + OpenGL ES 2.0**), fusing the playful physical craft of **(Not Boring) Camera** with the analog camera roster and optical accessories of **Dazz Cam**.
+A playful, tactile **3D film camera** built natively for Android (**Kotlin + Jetpack Compose + Camera2 + OpenGL ES 2.0**), combining the physical 3D craft, customizations, animations, and stereo audio of **(Not Boring) Camera** with the rich photo filter library and optical accessories of **Dazz Cam**.
 
-## Highlights
+> **Photo-First Design:** OddShot opens in a clean, joyful one-click **Auto** mode with zero clutter. Flip the physical **`A ↔ M` mechanical switch** anytime to slide open Pro manual controls (`ISO`, `Shutter`, `EV`, `WB`, `Focus Ring`, `Histogram`, `Zebras`, `2X EXP`, `½ FRAME`).
 
-### Tactile 3D UI & Customization
-- **Dynamic tilt specular lighting** driven by the device accelerometer so the camera body, dials, and coated lens glass react as you move your phone.
-- **Full 3D Camera Body Customizer** with bouncy spring morph transitions, 10 studio colorway presets (*Obsidian, Retro Cream, Saddle, Persimmon, Cobalt, Mint Studio, Titanium, Guava, Opal, Karat*), 7 customizable hardware parts (*Body, Top Plate, Dials, Shutter, Lens Ring, Grip, Accent*), 4 surface finishes (*Matte, Leather, Anodized, Gloss*), and copy/import `ODDSHOT:` colorway share codes.
-- **Physical Hardware Controls**:
-  - Top **ribbed knurled dial wheel** with haptic detent ticks and stereo mechanical sounds.
-  - Recessed dark **OLED LCD telemetry bar** displaying live ISO, shutter speed, EV, white balance Kelvin, focus distance, and active film stock.
-  - Domed **3D shutter button** surrounded by a **rotatable outer EV/Control wheel**.
-  - Pull-up **Precision Focus Ring** arc with AF/MF lock, distance scale (`8cm` to `∞`), and **Sobel focus peaking**.
-  - **Custom stereo SoundPool audio** (`shutter_mechanical`, `shutter_disposable`, `shutter_polaroid`, `dial_tick`, `focus_tick`, `film_wind`, `toggle_click`, `morph_whoosh`, `video_beep`).
-- **Architectural Onboarding** with slowly drifting glowing particles, grid background, floating 3D camera silhouette, and starter colorway cards.
+## What's New in v1.2.0
+- **True 1:1 Tactile 3D Camera Shell:** The entire viewfinder screen now wears your chosen skin's colors **and** real procedural surface finish (*Matte*, *Pebbled Leather + stitching*, *Brushed Anodized Aluminum*, *Gloss clear-coat*), complete with a machined top-plate bevel seam, corner hardware screws, and accelerometer-driven specular light sweep.
+- **Simple by Default, Pro on Flip (`A ↔ M`):** Clean top-plate pucks, analog `01A–36A` frame counter window, **3D curved Style Film Drum Dial**, tilted **Polaroid print gallery button**, giant coin-sized **3D domed shutter plunger**, and slide-down instant Polaroid review card. Flip **`M`** for full manual & creative controls; flipping back to **`A`** cleanly restores point-and-shoot auto exposure and autofocus.
+- **Artifact-Free Live Preview Shader:** Upgraded `FilmShaderEngine` to `highp float` + isotropic wrapped pixel hash grain (`grainHash`), forced `8-8-8-8` RGBA EGL surface (eliminating `RGB_565` banding), fixed all GLSL ES 1.00 `smoothstep` ordering, aligned optical effects (`Fisheye`, `CA`, `Prism`, `Gate Weave`) before `uTexMatrix`, and removed harsh live vertical scratch lines.
+- **Expanded Photo-First Dazz Cam Library (30 Stocks):** 28 photo stocks prioritized first with friendly vibe labels (*Original !, CPM35, FXN R, Portra 400, Gold 200, CCD R, GRD R, FQS R, OFM, D Classic, D FunS, S Classic, Superia 400, CT2F, Velvia 50, 135 NE, 135 SR, Cine 800T, Altman 70s, Mono Tokyo, Mono Soft, Inst SQ, Inst C, PAF R, KV88, Hoga, Classic U, Lomo Purple*), plus 2 retro camcorders (`8mm Cine`, `DAM VHS`) tucked in the `Camcorder` tab.
+- **Upgraded Stereo Audio & Skin Cohesion:** Warmer Leica-inspired stereo SoundPool clicks and shutter resonance, skin-tinted Filters & Settings sheets, WCAG-accurate `contrastInk()` readability across all 10 presets (including bright *Retro Cream* and *Titanium*), and dynamic navigation bar contrast.
 
-### Pro Camera2 & Optical Pipeline
-- **Multi-lens discovery** (`0.5×`, `1×`, `2×`/`3×`, `FRONT`) + smooth pinch-to-zoom + double-tap flip + tap-to-focus/meter with animated reticle.
-- **Manual controls**: ISO, shutter speed, EV compensation, Kelvin white balance (2500K–8500K), manual focus distance, and AE/AWB lock.
-- **SuperRAW, Basic, and RAW + JPG (DNG)** capture modes using Android `DngCreator`.
-- **Real-time OpenGL ES 2.0 GLSL shader pipeline**: live film grading, organic animated grain, halation bloom, light leaks, radial chromatic aberration, CRT scanlines, gate weave, **live RGB/Luminance histogram**, **exposure zebra stripes**, and **focus peaking**.
-- **3D `.cube` LUT Import & Live Blending**: import 17/32/33/64-point Adobe `.cube` LUTs from Lightroom or DaVinci Resolve and blend them live in the viewfinder or Photo Lab.
+## Key Features
+- **10 Studio Colorways + Customizer:** *Obsidian, Retro Cream, Saddle, Persimmon, Cobalt, Mint Studio, Titanium, Guava, Opal, Karat* + 7 customizable hardware parts, 4 surface finishes, shareable PNG cards, and `ODDSHOT:` colorway codes.
+- **Camera2 & Optics:** Multi-lens switching (`0.5×`, `1×`, `2×`/`3×`, `FRONT`), tap-to-focus/meter, pinch-to-zoom, SuperRAW / Basic / RAW+JPG (DNG), OIS/EIS stabilization, `A`/`S`/`I`/`M` priority modes, Kelvin WB, precision focus ring with Sobel peaking, and live RGB histogram / zebras.
+- **Creative Photo Lab:** Non-destructive `EditRecipe` editing for any captured or imported photo, 3D `.cube` LUT import & live blending, clip-on lens FX (*Fisheye, Starburst, Prism, ND8, Pro-Mist*), front-camera color flash gels, Double Exposure (`2X EXP`), Half-Frame diptychs (`½ FRAME`), vintage LED date stamps, and classic film/instant borders.
+- **100% Private & On-Device:** Zero ads, zero tracking, zero cloud uploads.
 
-### Vintage Film Cameras, Lenses & Camcorders
-- **18 Film, CCD, Instant, Medium-Format, Toy & Video Camcorders**:
-  - *35mm Film*: `Original ! (SuperRAW)`, `CPM35`, `FXN R`, `FQS R`, `OFM`, `S Classic`, `D FunS`, `Mono Tokyo (AgBr)`, `135 SR`
-  - *CCD & Digital*: `GRD R`, `CCD R`
-  - *Instant*: `Inst SQ`, `PAF R`
-  - *Medium & Toy*: `KV88`, `Hoga`, `Classic U`
-  - *Video Camcorders*: `8mm Cine (18fps)`, `DAM VHS (24fps)`
-- **Selectable film color profiles** (e.g., `FXN-1` / `FXN-2` / `Chrome`, `CCD` / `FX3-3` / `Cyber`, `07FF` / `A709` / `Portra 400` / `Cine 800T`, `Mono Tokyo` / `Mono Expired`).
-- **Clip-on Optical Lens Attachments**: *Fisheye, Starburst, Prism, ND8 Filter, Pro-Mist*.
-- **Front-camera Color Flash Gels**: *Clear, Amber, Ice Blue, Rose, Mint, Red*.
-- **Double Exposure (`2X EXP`)** with live ghost overlay for framing shot 2.
-- **Vintage LED Date Stamps** & **Film Borders** (*Gallery White, Dark Frame, Inst Square, Instant Classic, 35mm Sprocket, Half-Frame, Slide Mount*).
-- **Save Original + Styled Pair** option to preserve a clean unstyled copy alongside every film shot.
+## Installing on Android
+Download the latest APK (`OddShot-v1.2.0-debug.apk`) from the [Releases page](https://github.com/Balaji-B-GIT/OddShot/releases).
 
-### Non-Destructive Photo Lab & Gallery
-- Import **any photo** from your device gallery or open any OddShot capture.
-- Non-destructive `EditRecipe` adjustments: film style, profile, 3D LUT + intensity, exposure, HDR highlight recovery, contrast, saturation, temperature, tint, grain, halation, fade, vignette, sharpen, light leak, lens FX, rotate 90°, horizon straighten, aspect ratio crop, border, and date stamp.
-- **Hold-to-compare Original vs Edited**, copy/paste recipe, save named presets, and export high-res JPEGs to `DCIM/OddShot`.
-- **100% Private & On-Device** — zero ads, zero tracking, zero cloud uploads.
-
-## Build Requirements
+## Build from Source
 - Android Studio Ladybug+ (or Gradle 8.8+ / JDK 17–21)
 - Android SDK Platform 35 (`minSdk 26`, `targetSdk 35`)
 

@@ -250,7 +250,7 @@ class SettingsRepository(context: Context) {
         val raw = prefs.getString(KEY_PREFS, null) ?: return AppPreferences()
         val j = JSONObject(raw)
         val favs = prefs.getStringSet(KEY_FAV_CAMS, null)
-            ?: setOf("super_raw", "cpm35", "fxn_r", "ccd_r", "inst_sq")
+            ?: setOf("super_raw", "cpm35", "fxn_r", "portra_400", "gold_200", "ccd_r", "inst_sq")
         val hidden = prefs.getStringSet(KEY_HIDDEN_CAMS, null) ?: emptySet()
         val orderArr = j.optJSONArray("cameraOrder")
         val orderList = if (orderArr != null) {
@@ -287,7 +287,7 @@ class SettingsRepository(context: Context) {
             favoriteCameraIds = favs.toSet(),
             hiddenCameraIds = hidden.toSet(),
             cameraOrder = orderList,
-            activeCameraId = j.optString("activeCameraId", "super_raw"),
+            activeCameraId = j.optString("activeCameraId", "cpm35"),
             activeProfileId = j.optString("activeProfileId", ""),
             activeLensId = j.optString("activeLensId", "none"),
             activeFlashGel = enumOr(j.optString("activeFlashGel"), FlashGel.NONE),
@@ -298,7 +298,8 @@ class SettingsRepository(context: Context) {
             flashMode = enumOr(j.optString("flashMode"), FlashMode.OFF),
             selfTimer = enumOr(j.optString("selfTimer"), SelfTimer.OFF),
             videoExposureLock = j.optBoolean("videoExposureLock", false),
-            rollFrameCounter = j.optInt("rollFrameCounter", 1).coerceIn(1, 36)
+            rollFrameCounter = j.optInt("rollFrameCounter", 1).coerceIn(1, 36),
+            proModeEnabled = j.optBoolean("proModeEnabled", false)
         )
     }.getOrDefault(AppPreferences())
 

@@ -54,13 +54,19 @@ fun PrecisionFocusRing(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xEE18171E), Color(0xF50E0D12))
+                    listOf(Color(0xF21D1B22), Color(0xFA0E0D12))
                 )
             )
-            .border(1.2.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+            .border(
+                width = 1.8.dp,
+                brush = Brush.verticalGradient(
+                    listOf(accent.copy(alpha = 0.72f), Color.White.copy(alpha = 0.14f))
+                ),
+                shape = RoundedCornerShape(22.dp)
+            )
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Row(
@@ -70,7 +76,7 @@ fun PrecisionFocusRing(
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 TactilePillButton(
-                    text = if (isManualFocus) "MF LOCK" else "AUTO AF",
+                    text = if (isManualFocus) "MF ON" else "AF",
                     active = isManualFocus,
                     skin = skin,
                     onClick = onToggleManual,
@@ -84,19 +90,27 @@ fun PrecisionFocusRing(
                     height = 26.dp
                 )
             }
-            Text(
-                text = focusLabel,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Black,
-                color = accent
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(accent.copy(alpha = 0.18f))
+                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = focusLabel,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Black,
+                    color = accent
+                )
+            }
             Text(
                 text = "DONE",
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = Color.White.copy(alpha = 0.72f),
+                color = Color.White.copy(alpha = 0.80f),
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .clickable(onClick = onClose)
@@ -109,7 +123,14 @@ fun PrecisionFocusRing(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(60.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color(0xFF0A0A0D), Color(0xFF201E26), Color(0xFF0A0A0D))
+                    )
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures { _, dragAmount ->
                         val next = (curFocus + dragAmount / (size.width * 0.9f)).coerceIn(0f, 1f)
@@ -135,21 +156,21 @@ fun PrecisionFocusRing(
                     val dist = abs(x - cx) / (w * 0.5f)
                     val curveY = dist * dist * 16.dp.toPx()
                     val isMajor = i % 5 == 0
-                    val tickH = if (isMajor) 24.dp.toPx() else 13.dp.toPx()
-                    val alpha = (1f - dist * 0.75f).coerceIn(0.1f, 1f)
+                    val tickH = if (isMajor) 26.dp.toPx() else 13.dp.toPx()
+                    val alpha = (1f - dist * 0.72f).coerceIn(0.12f, 1f)
                     drawLine(
-                        color = if (isMajor) Color.White.copy(alpha = 0.85f * alpha) else Color.White.copy(alpha = 0.35f * alpha),
-                        start = Offset(x, curveY + (h - tickH) * 0.45f),
-                        end = Offset(x, curveY + (h + tickH) * 0.45f),
-                        strokeWidth = if (isMajor) 2.5f else 1.5f,
+                        color = if (isMajor) accent.copy(alpha = 0.92f * alpha) else Color.White.copy(alpha = 0.42f * alpha),
+                        start = Offset(x, curveY + (h - tickH) * 0.42f),
+                        end = Offset(x, curveY + (h + tickH) * 0.42f),
+                        strokeWidth = if (isMajor) 3f else 1.6f,
                         cap = StrokeCap.Round
                     )
                 }
                 drawLine(
-                    color = accent,
+                    color = Color.White,
                     start = Offset(cx, 0f),
-                    end = Offset(cx, h * 0.72f),
-                    strokeWidth = 3.2f,
+                    end = Offset(cx, h * 0.70f),
+                    strokeWidth = 3.4f,
                     cap = StrokeCap.Round
                 )
             }
@@ -157,12 +178,12 @@ fun PrecisionFocusRing(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("∞ FAR", fontFamily = FontFamily.Monospace, fontSize = 9.sp, color = Color.White.copy(alpha = 0.48f))
-                Text("DRAG TO PULL FOCUS", fontFamily = FontFamily.Monospace, fontSize = 8.sp, color = accent.copy(alpha = 0.75f))
-                Text(macroLabel, fontFamily = FontFamily.Monospace, fontSize = 9.sp, color = Color.White.copy(alpha = 0.48f))
+                Text("∞ FAR", fontFamily = FontFamily.Monospace, fontSize = 9.sp, color = Color.White.copy(alpha = 0.55f))
+                Text("DRAG RING", fontFamily = FontFamily.Monospace, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = accent.copy(alpha = 0.85f))
+                Text(macroLabel, fontFamily = FontFamily.Monospace, fontSize = 9.sp, color = Color.White.copy(alpha = 0.55f))
             }
         }
     }

@@ -24,10 +24,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.oddshot.camera.engine.FilmShaderEngine
 import com.oddshot.camera.engine.FilmShaderUniforms
 import com.oddshot.camera.engine.HistogramAnalyzer
@@ -106,7 +106,14 @@ fun GlCameraPreview(
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(obs)
-            rendererHolder.value?.release()
+            val glView = glViewRef.value
+            val renderer = rendererHolder.value
+            if (glView != null && renderer != null) {
+                glView.queueEvent { renderer.release() }
+                glView.onPause()
+            } else {
+                renderer?.release()
+            }
             curDestroyed()
         }
     }
@@ -139,6 +146,7 @@ fun GlCameraPreview(
             factory = { ctx: Context ->
                 GLSurfaceView(ctx).apply {
                     setEGLContextClientVersion(2)
+                    setEGLConfigChooser(8, 8, 8, 8, 0, 0)
                     preserveEGLContextOnPause = true
                     val renderer = OddShotGlRenderer(
                         onSurfaceTextureReady = { st -> mainHandler.post { curReady(st) } },
@@ -250,6 +258,7 @@ private class OddShotGlRenderer(
     private var locShowPeaking = -1
     private var locPeakingColor = -1
     private var locDoubleExpAlpha = -1
+    private var locDoubleExpAspect = -1
     private var locFlashGel = -1
     private var locFlashGelStrength = -1
     private var locHdrAmount = -1
@@ -264,6 +273,7 @@ private class OddShotGlRenderer(
     private var lastDoubleExpRef: Bitmap? = null
 
     private var readBuffer: ByteBuffer? = null
+    private var histBitmap: Bitmap? = null
 
     private val quadCoords = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
     private val texCoords = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
@@ -449,6 +459,7 @@ private class OddShotGlRenderer(
         GLES20.glUniform1i(locShowPeaking, if (u.showPeaking) 1 else 0)
         GLES20.glUniform3f(locPeakingColor, u.peakingR, u.peakingG, u.peakingB)
         GLES20.glUniform1f(locDoubleExpAlpha, u.doubleExpAlpha)
+        GLES20.glUniform1f(locDoubleExpAspect, u.doubleExpAspect)
         GLES20.glUniform3f(locFlashGel, u.flashGelR, u.flashGelG, u.flashGelB)
         GLES20.glUniform1f(locFlashGelStrength, u.flashGelStrength)
         GLES20.glUniform1f(locHdrAmount, u.hdrAmount)
@@ -459,7 +470,7 @@ private class OddShotGlRenderer(
         GLES20.glDisableVertexAttribArray(locPos)
         GLES20.glDisableVertexAttribArray(locTex)
 
-        // Throttled live histogram readback (128x128 covering center 60%, dispatched to main thread)
+        // Throttled live histogram readback reusing a single 64x64 Bitmap (zero GC churn)
         frameCounter++
         if (sampleHistogram && frameCounter % 15 == 0 && viewWidth >= 64 && viewHeight >= 64) {
             val s = 64
@@ -475,11 +486,11 @@ private class OddShotGlRenderer(
                 GLES20.GL_UNSIGNED_BYTE,
                 buf
             )
-            val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+            val bmp = histBitmap?.takeIf { !it.isRecycled && it.width == s && it.height == s }
+                ?: Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888).also { histBitmap = it }
             buf.rewind()
             bmp.copyPixelsFromBuffer(buf)
             val hist = HistogramAnalyzer.analyze(bmp)
-            bmp.recycle()
             onHistogramSampled(hist)
         }
     }

@@ -91,11 +91,19 @@ fun CustomizerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0A0E))
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(skin.topPlateColor).darken(0.24f),
+                        Color(skin.bodyColor).darken(0.36f),
+                        Color(0xFF0E0D12)
+                    )
+                )
+            )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val step = 32.dp.toPx()
-            val c = Color.White.copy(alpha = 0.035f)
+            val c = Color.White.copy(alpha = 0.04f)
             var x = 0f
             while (x < size.width) {
                 drawLine(c, Offset(x, 0f), Offset(x, size.height), 1f)
@@ -108,11 +116,11 @@ fun CustomizerScreen(
             }
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(accent.copy(alpha = 0.16f), Color.Transparent),
+                    colors = listOf(accent.copy(alpha = 0.22f), Color.Transparent),
                     center = Offset(size.width * 0.5f, size.height * 0.28f),
-                    radius = size.width * 0.65f
+                    radius = size.width * 0.72f
                 ),
-                radius = size.width * 0.65f,
+                radius = size.width * 0.72f,
                 center = Offset(size.width * 0.5f, size.height * 0.28f)
             )
         }
@@ -221,7 +229,8 @@ fun CustomizerScreen(
                         rotationDegrees = modelRot,
                         highlightPart = activePart.name,
                         modifier = Modifier
-                            .size(width = 280.dp, height = 200.dp)
+                            .fillMaxHeight(0.84f)
+                            .aspectRatio(1.4f)
                             .scale(modelScale)
                     )
                     Spacer(Modifier.height(6.dp))
@@ -256,6 +265,7 @@ fun CustomizerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .fillMaxHeight(0.52f)
                     .heightIn(max = 390.dp)
                     .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                     .background(Color(0xFF14131A))
@@ -304,7 +314,7 @@ fun CustomizerScreen(
                                     preset.name,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(preset.textColor)
+                                    color = Color(preset.bodyColor).contrastInk()
                                 )
                             }
                             if (isCustom) {

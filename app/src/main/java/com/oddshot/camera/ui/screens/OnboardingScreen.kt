@@ -172,9 +172,9 @@ fun OnboardingScreen(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Tactile 3D camera • SuperRAW • 18 vintage film stocks • 3D LUTs",
+                text = "Tactile 3D body • 28+ film filters • Auto or Pro flip",
                 fontSize = 12.sp,
-                color = Color.White.copy(alpha = 0.58f),
+                color = Color.White.copy(alpha = 0.62f),
                 textAlign = TextAlign.Center
             )
 
@@ -253,7 +253,7 @@ fun OnboardingScreen(
                             text = preset.name,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(preset.textColor),
+                            color = Color(preset.bodyColor).darken(0.1f).contrastInk(),
                             maxLines = 1
                         )
                     }

@@ -66,9 +66,9 @@ object ImageProcessor {
         val highB = (camera.highlightB + (profile?.highlightTintB ?: 0f)) * filmMix
 
         val expMult = 2.0.pow(exposure.toDouble()).toFloat()
-        val rGain = (1f + temperature * 0.24f + tint * 0.06f) * (1f + (camera.redScale - 1f) * filmMix) * expMult
+        val rGain = (1f + temperature * 0.22f + tint * 0.06f) * (1f + (camera.redScale - 1f) * filmMix) * expMult
         val gGain = (1f - tint * 0.14f) * (1f + (camera.greenScale - 1f) * filmMix) * expMult
-        val bGain = (1f - temperature * 0.26f + tint * 0.06f) * (1f + (camera.blueScale - 1f) * filmMix) * expMult
+        val bGain = (1f - temperature * 0.24f + tint * 0.06f) * (1f + (camera.blueScale - 1f) * filmMix) * expMult
 
         val gelActive = recipe.flashGelColor != 0L && (recipe.flashGelColor and 0x00FFFFFFL) != 0x00FFFFFFL
         val gelR = if (gelActive) ((recipe.flashGelColor shr 16) and 0xFF) / 255f else 1f
@@ -103,9 +103,9 @@ object ImageProcessor {
         // Process into separate outPixels array (prevents in-place CA scanline corruption!)
         for (y in 0 until h) {
             val rowOff = y * w
-            val scanFactor = if (camera.scanlines > 0.01f) {
-                val s = (sin(y * 1.45) * 0.5 + 0.5).toFloat()
-                1f - camera.scanlines * 0.18f * s
+            val scanFactor = if (camera.isVideoCamera && camera.scanlines > 0.01f) {
+                val s = (sin(y * 0.78539816) * 0.5 + 0.5).toFloat()
+                1f - camera.scanlines * 0.12f * s
             } else 1f
 
             for (x in 0 until w) {

@@ -341,10 +341,10 @@ data class AppPreferences(
     val mirrorFrontCamera: Boolean = true,
     val primaryDialAssignment: DialAssignment = DialAssignment.STYLE,
     val shutterWheelAssignment: DialAssignment = DialAssignment.EV,
-    val favoriteCameraIds: Set<String> = setOf("super_raw", "cpm35", "fxn_r", "ccd_r", "inst_sq"),
+    val favoriteCameraIds: Set<String> = setOf("super_raw", "cpm35", "fxn_r", "portra_400", "gold_200", "ccd_r", "inst_sq"),
     val hiddenCameraIds: Set<String> = emptySet(),
     val cameraOrder: List<String> = emptyList(),
-    val activeCameraId: String = "super_raw",
+    val activeCameraId: String = "cpm35",
     val activeProfileId: String = "",
     val activeLensId: String = "none",
     val activeFlashGel: FlashGel = FlashGel.NONE,
@@ -355,5 +355,6 @@ data class AppPreferences(
     val flashMode: FlashMode = FlashMode.OFF,
     val selfTimer: SelfTimer = SelfTimer.OFF,
     val videoExposureLock: Boolean = false,
-    val rollFrameCounter: Int = 1
+    val rollFrameCounter: Int = 1,
+    val proModeEnabled: Boolean = false
 )

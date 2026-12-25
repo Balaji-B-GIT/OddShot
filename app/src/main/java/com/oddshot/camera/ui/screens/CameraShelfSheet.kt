@@ -66,6 +66,17 @@ fun CameraShelfSheet(
     var manageMode by remember { mutableStateOf(false) }
 
     val activeCamera = FilmCameraCatalog.byId(prefs.activeCameraId)
+    val effectiveBorder = if (prefs.borderOverride) prefs.borderStyle else activeCamera.defaultBorder
+    val effectiveDateFmt = if (prefs.dateStampOverride) prefs.dateStampFormat
+    else if (activeCamera.defaultDateStamp) DateStampFormat.CLASSIC_YYMMDD else DateStampFormat.OFF
+    val sheetBg = Color(skin.bodyColor).let {
+        Color(
+            red = (it.red * 0.24f + 0.06f).coerceIn(0f, 1f),
+            green = (it.green * 0.24f + 0.06f).coerceIn(0f, 1f),
+            blue = (it.blue * 0.24f + 0.08f).coerceIn(0f, 1f),
+            alpha = 0.97f
+        )
+    }
     val orderedCatalog = remember(prefs.cameraOrder) {
         val byId = FilmCameraCatalog.ALL.associateBy { it.id }
         val head = prefs.cameraOrder.mapNotNull { byId[it] }
@@ -78,8 +89,8 @@ fun CameraShelfSheet(
             .fillMaxWidth()
             .fillMaxHeight(0.78f)
             .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-            .background(Color(0xF7131218))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+            .background(sheetBg)
+            .border(1.2.dp, Color(skin.accentColor).copy(alpha = 0.24f), RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
             .padding(horizontal = 16.dp, vertical = 14.dp)
             .navigationBarsPadding()
     ) {
@@ -98,17 +109,17 @@ fun CameraShelfSheet(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "FILM & OPTICS SHELF",
+                text = "DAZZ FILM FILTERS & OPTICS",
                 fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Black,
                 color = Color.White,
-                letterSpacing = 1.4.sp
+                letterSpacing = 1.2.sp
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (activeTab == 0) {
                     TactilePillButton(
-                        text = if (manageMode) "DONE" else "MANAGE",
+                        text = if (manageMode) "DONE" else "SORT",
                         active = manageMode,
                         skin = skin,
                         onClick = { manageMode = !manageMode; onTick() },
@@ -124,7 +135,7 @@ fun CameraShelfSheet(
         Spacer(Modifier.height(10.dp))
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("CAMERAS", "LENS/GEL", "3D LUTS", "FRAME/FX").forEachIndexed { idx, label ->
+            listOf("FILTERS", "LENS & GEL", "LUTS", "FRAMES").forEachIndexed { idx, label ->
                 TactilePillButton(
                     text = label,
                     active = activeTab == idx,
@@ -199,7 +210,7 @@ fun CameraShelfSheet(
                     }
                     item {
                         TactilePillButton(
-                            text = "ALL",
+                            text = "ALL PHOTOS",
                             active = !favsOnly && selectedCategory == null,
                             skin = skin,
                             onClick = { favsOnly = false; selectedCategory = null; onTick() },
@@ -222,7 +233,11 @@ fun CameraShelfSheet(
                 val filtered = orderedCatalog.filter { cam ->
                     val visOk = manageMode || !prefs.hiddenCameraIds.contains(cam.id)
                     val favOk = !favsOnly || prefs.favoriteCameraIds.contains(cam.id)
-                    val catOk = selectedCategory == null || cam.category == selectedCategory
+                    val catOk = when {
+                        selectedCategory != null -> cam.category == selectedCategory
+                        favsOnly -> true
+                        else -> !cam.isVideoCamera
+                    }
                     visOk && favOk && catOk
                 }
 
@@ -238,15 +253,15 @@ fun CameraShelfSheet(
                         val isHidden = prefs.hiddenCameraIds.contains(cam.id)
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(
-                                    if (isSelected) Color(cam.accentHex).copy(alpha = 0.20f)
+                                    if (isSelected) Color(cam.accentHex).copy(alpha = 0.22f)
                                     else Color(0xFF1C1B23)
                                 )
                                 .border(
                                     width = if (isSelected) 2.dp else 1.dp,
                                     color = if (isSelected) Color(cam.accentHex) else Color.White.copy(alpha = 0.08f),
-                                    shape = RoundedCornerShape(14.dp)
+                                    shape = RoundedCornerShape(16.dp)
                                 )
                                 .clickable {
                                     if (manageMode) onToggleHidden(cam.id)
@@ -263,22 +278,23 @@ fun CameraShelfSheet(
                                     style = cam.bodyStyle,
                                     bodyColor = Color(cam.bodyHex).copy(alpha = if (isHidden) 0.35f else 1f),
                                     accentColor = Color(cam.accentHex).copy(alpha = if (isHidden) 0.35f else 1f),
-                                    modifier = Modifier.size(width = 56.dp, height = 40.dp)
+                                    modifier = Modifier.size(width = 56.dp, height = 38.dp)
                                 )
                                 Spacer(Modifier.height(5.dp))
                                 Text(
-                                    text = cam.code,
-                                    fontFamily = FontFamily.Monospace,
+                                    text = cam.name,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Black,
                                     color = if (isHidden) Color.White.copy(alpha = 0.3f) else Color.White,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (cam.isVideoCamera) "VID ${cam.videoFps}p" else cam.name,
+                                    text = if (cam.isVideoCamera) "VID ${cam.videoFps}p" else cam.vibeLabel,
                                     fontSize = 8.sp,
-                                    color = Color.White.copy(alpha = if (isHidden) 0.22f else 0.55f),
-                                    maxLines = 1
+                                    color = Color(cam.accentHex).copy(alpha = if (isHidden) 0.22f else 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 if (manageMode) {
                                     Spacer(Modifier.height(4.dp))
@@ -523,7 +539,7 @@ fun CameraShelfSheet(
                     BorderStyle.entries.chunked(2).forEach { pair ->
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             pair.forEach { style ->
-                                val sel = prefs.borderStyle == style && (prefs.borderOverride || style == activeCamera.defaultBorder)
+                                val sel = effectiveBorder == style
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -545,7 +561,7 @@ fun CameraShelfSheet(
                         items(DateStampFormat.entries) { fmt ->
                             TactilePillButton(
                                 text = fmt.previewLabel(),
-                                active = prefs.dateStampFormat == fmt && (prefs.dateStampOverride || fmt != DateStampFormat.OFF),
+                                active = effectiveDateFmt == fmt,
                                 skin = skin,
                                 onClick = { onSelectDateStamp(fmt); onTick() },
                                 height = 34.dp

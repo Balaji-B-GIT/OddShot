@@ -42,14 +42,22 @@ fun SettingsSheet(
     onTick: () -> Unit
 ) {
     val accent = Color(skin.accentColor)
+    val sheetBg = Color(skin.bodyColor).let {
+        Color(
+            red = (it.red * 0.22f + 0.06f).coerceIn(0f, 1f),
+            green = (it.green * 0.22f + 0.06f).coerceIn(0f, 1f),
+            blue = (it.blue * 0.22f + 0.08f).coerceIn(0f, 1f),
+            alpha = 0.97f
+        )
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .fillMaxHeight(0.86f)
             .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-            .background(Color(0xF8121117))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+            .background(sheetBg)
+            .border(1.2.dp, accent.copy(alpha = 0.22f), RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
             .padding(horizontal = 16.dp, vertical = 14.dp)
             .navigationBarsPadding()
     ) {
@@ -87,6 +95,14 @@ fun SettingsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Spacer(Modifier.height(2.dp))
+
+            SettingsToggleRow(
+                title = "Pro / Manual Controls (M Mode)",
+                subtitle = "Same as flipping the physical A ↔ M switch on the camera body",
+                checked = prefs.proModeEnabled,
+                accent = accent,
+                onCheckedChange = { v -> onUpdatePrefs { it.copy(proModeEnabled = v) }; onTick() }
+            )
 
             SectionLabel("IMAGE PROCESSING")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -170,19 +186,6 @@ fun SettingsSheet(
                         onClick = { onUpdatePrefs { it.copy(dateStampSource = src) }; onTick() },
                         height = 30.dp,
                         modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            SectionLabel("TOP DIAL ASSIGNMENT")
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(DialAssignment.entries) { d ->
-                    TactilePillButton(
-                        text = d.label.uppercase(),
-                        active = prefs.primaryDialAssignment == d,
-                        skin = skin,
-                        onClick = { onUpdatePrefs { it.copy(primaryDialAssignment = d) }; onTick() },
-                        height = 30.dp
                     )
                 }
             }
