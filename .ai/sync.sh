@@ -25,7 +25,7 @@ case "$cmd" in
     sed -n '1,30p' .ai/STATE.md
     echo
     echo "=== OPEN HANDOFF MESSAGES (.ai/HANDOFF.md) ==="
-    awk '/^## \[MSG-/{hdr=$0; buf=$0"\n"; in_msg=1; next} in_msg{buf=buf$0"\n"; if ($0 ~ /^\- \*\*Status:\*\* OPEN/) {print hdr; print $0; in_msg=0}}' .ai/HANDOFF.md || true
+    awk '/^## \[MSG-[0-9]+\]/{hdr=$0; in_msg=1; next} in_msg && /^\- \*\*Status:\*\* OPEN$/{print hdr; print $0; in_msg=0}' .ai/HANDOFF.md || true
     echo
     echo "Next: read .ai/HANDOFF.md (full) & .ai/DECISIONS.md before editing."
     ;;
