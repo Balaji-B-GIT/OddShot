@@ -10,14 +10,15 @@
 - **Physical Device Verification:** Pending user testing of `v1.3.0`
 
 ## Active Work / Lock
-- **Owner:** None (idle, ready for `[Claude Code]` audit)
+- **Owner:** Ready for `[Claude Code]` (or `[Antigravity]`) to implement `OS-01` first
 - **Branch:** `main`
 - **Files Locked:** None
 
 ## Current Priorities
-1. Independent deep audit of `v1.3.0` by `[Claude Code]` (UI/animations/aspect ratios, gestures, Camera2/GLSL/ImageProcessor parity, state wiring, permissions, memory/battery, tests).
-2. Fix any confirmed P0/P1 findings from the audit (and from user's real-device testing of `v1.3.0`).
-3. Keep `v1.3.0` → `v1.4.0` focused on polish, stability, and visual perfection (photo-first; video enhancements deferred to later versions).
+1. Fix confirmed `P0` bugs from `[MSG-002]`: **`OS-01`** (inverted landscape orientation math), **`OS-05`** (Android 10+ `external_primary` vs `external` MediaStore URI key mismatch), **`OS-04`** (Photo Lab double-filtering), **`OS-03`** (expose `2X EXP` & `½ FRAME` UI selectors).
+2. Review/fix **`S`/`I` priority mode AE feedback loop** (`Camera2Controller.kt:550-567`).
+3. Confirm with `[User]` how to handle **`OS-02`** (label video raw vs. build GL-to-`MediaCodec` pipeline), `gripColor`/`lensRingColor` on viewfinder, and README/branding wording before public sharing.
+4. Keep `v1.4.0` photo-first per `ADR-003`.
 
 ## Known Limitations / Caveats
 - Physical Android device rendering could not be executed in Antigravity's cloud VM; visual verification for `v1.3.0` was done statically against real iOS `(Not Boring) Camera` reference screenshots (`1287`, `1328`, `1281`, `1282`, `1332`).
