@@ -1,0 +1,35 @@
+# OddShot — AI Changelog (Shared Across Antigravity & Claude Code)
+
+> Append newest entries at the **top** after every session that modifies code, tests, docs, or configs.
+
+---
+
+## 2026-12-26 — `[Antigravity]` — Shared Multi-Agent Collaboration Setup
+- **Commit:** *(pending — setup commit on `main`)*
+- **Summary:** Created git-versioned collaboration workspace so Antigravity and Claude Code stay 100% synced across sessions and environments.
+- **Files:** `AGENTS.md`, `CLAUDE.md`, `.ai/STATE.md`, `.ai/HANDOFF.md`, `.ai/CHANGELOG_AI.md`, `.ai/DECISIONS.md`, `.ai/sync.sh`, `README.md`
+- **Verification:** Docs/script only — no app code modified; `v1.3.0` APK remains valid.
+- **Notes for `[Claude Code]`:** Read `[MSG-001]` in `.ai/HANDOFF.md` for the `v1.3.0` deep audit brief.
+
+## 2026-12-26 — `[Antigravity]` — v1.3.0 (1:1 Not Boring Camera UI Overhaul)
+- **Commit:** `d30f6dd` (tag `v1.3.0`) · **APK:** `apk-releases` @ `4adb453`
+- **Summary:**
+  - Updated Obsidian palette in `CameraBodySkin.kt` to measured iOS palette (`#1C1C1F` body, `#3E3C41` pucks/knobs, `#5D18C9` purple drum, `#F4F2F6` pearl shutter, `#FFB200` amber drum).
+  - Rebuilt `TactileControls.kt`: indigo (`#190081`) & burnt-orange (`#E85200`) drum grooves, unified `awaitEachGesture` shutter tap/spin coin with soft `0.40f` `+` crosshair, fixed stale `VerticalFlashToggle` closure + 16:9 icon clipping, `dp.toPx()` drag thresholds, size-relative radial gradients, single exposed lens dot, and `1287`-style `ViewfinderManualReadoutBar`.
+  - Updated `ViewfinderScreen.kt`: `displayCutoutPadding()`, measured `BoxWithConstraints` ratios (chunky `~1.44` purple drum, balanced shutter coin side gaps), fresh `flashMode` read, wired `proModeEnabled` ↔ `exposureMode` and `shutterWheelAssignment` ↔ `scrubShutterWheel`, fixed `DateStampPreview` manual overlap (`64.dp`).
+  - Polished `SettingsSheet.kt` (`LazyRow` for `AspectRatio`) and `OnboardingScreen.kt` (`verticalScroll`, `displayCutoutPadding()`, keyed `LazyRow`).
+  - Intentionally kept `Camera2Controller`, `FilmShaderEngine`, and `ImageProcessor` untouched.
+- **Verification:** `gradle --no-daemon testDebugUnitTest assembleDebug` → `BUILD SUCCESSFUL` (9/9 unit tests). HTTP 302 verified for `OddShot-v1.3.0-debug.apk`. Not tested on physical Android hardware in cloud VM.
+
+## 2026-12-25 — `[Antigravity]` — v1.2.0 (3D Shell, Artifact-Free Shader, 30 Stocks)
+- **Commit:** `e551066` (tag `v1.2.0`) · **APK:** `apk-releases` @ `0dedf59`
+- **Summary:** Upgraded `FilmShaderEngine.kt` to `highp float` + isotropic wrapped `grainHash()`, fixed 5 inverted `smoothstep` calls, aligned optical offsets before `uTexMatrix`, forced `8-8-8-8` EGL config in `GlCameraPreview.kt`, expanded `FilmCamera.kt` to 30 stocks (28 photo + 2 camcorders), regenerated 9 stereo WAVs, and matched `ImageProcessor.kt` WB/scanlines parity.
+- **Verification:** `BUILD SUCCESSFUL` (9/9 unit tests).
+
+## 2026-12-25 — `[Antigravity]` — v1.1.0 (First Audit Fixes & Feature Upgrade)
+- **Commit:** `785cfc9` (tag `v1.1.0`)
+- **Summary:** Camera2/GL lifecycle hardening, priority modes (`A`/`S`/`I`/`M`), Half-Frame diptychs, dust/leaks, Photo Lab Undo/Redo, colorway share cards, Gallery video & EXIF support.
+
+## 2026-12-25 — `[Antigravity]` — v1.0.0 (Initial Build)
+- **Commit:** `35ab071` (tag `v1.0.0`)
+- **Summary:** Initial native Kotlin/Compose/Camera2/OpenGL ES 2.0 OddShot Android app.

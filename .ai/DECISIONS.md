@@ -1,0 +1,33 @@
+# OddShot — Architecture & Design Decisions (ADR-Lite)
+
+> Record deliberate decisions here so neither **`[Antigravity]`** nor **`[Claude Code]`** accidentally reverts or fights them.
+
+## ADR-001: Release APKs Live on Orphan Branch `apk-releases`
+- **Date:** 2026-12-25 · **By:** `[Antigravity]`
+- **Decision:** Keep `main` free of `.apk` binaries; commit built APKs onto orphan branch `apk-releases` and link raw URLs from GitHub Releases.
+- **Why:** Keeps repository clone/history small and works reliably in remote proxy environments where `uploads.github.com` asset uploads may return HTTP 401.
+
+## ADR-002: Google Maven Central Mirror First in `settings.gradle.kts`
+- **Date:** 2026-12-25 · **By:** `[Antigravity]`
+- **Decision:** Declare Google's Maven Central mirror ahead of `mavenCentral()`.
+- **Why:** Prevents intermittent HTTP 429 rate limits from `repo.maven.apache.org` in cloud build runners.
+
+## ADR-003: Photo-First UX With `A ↔ M` Flip
+- **Date:** 2026-12-25 · **By:** `[User]` / `[Antigravity]`
+- **Decision:** Launch in clean **Auto (`A`)** mode showcasing the 28 photo stocks; keep the 2 retro camcorders (`8mm Cine`, `DAM VHS`) tucked in the Camcorder tab and hide manual telemetry (`EV`, `Shutter`, `ISO`, `WB`, `MF`, `Histogram`, `Zebras`) until the user flips to **Manual/Priority (`M`/`S`/`I`)**.
+- **Why:** User explicitly prioritized playful one-click still photography matching iOS **(Not Boring) Camera**, with pro controls available on demand.
+
+## ADR-004: Artifact-Free Live Preview Shader (`highp float` + `grainHash`)
+- **Date:** 2026-12-25 · **By:** `[Antigravity]` (v1.2.0)
+- **Decision:** Use `highp float`, isotropic wrapped `grainHash()`, `8-8-8-8` RGBA EGL config (`GlCameraPreview.kt`), and optical offsets before `uTexMatrix` in `FilmShaderEngine.kt`.
+- **Why:** Fixed diagonal IGN banding and harsh vertical preview lines reported by the user on Android hardware.
+
+## ADR-005: Measured iOS (Not Boring) Camera Obsidian Palette & Ratios
+- **Date:** 2026-12-26 · **By:** `[Antigravity]` (v1.3.0)
+- **Decision:** Obsidian uses `#1C1C1F` matte shell, `#3E3C41` raised pucks/knobs, `#5D18C9` top drum with `#190081` indigo grooves (~1.40–1.44 aspect), `#FFB200` amber action drum with `#E85200` burnt-orange grooves, and `#F4F2F6` shutter coin with soft `0.40f` `+` crosshair.
+- **Why:** Directly measured from 5 real iOS `(Not Boring) Camera` reference screenshots (`1287`, `1328`, `1281`, `1282`, `1332`) — earlier darker `#232328` pucks and pure-black grooves looked flat/muddy on device.
+
+## ADR-006: `AGENTS.md` + `.ai/` as Single Shared Bus
+- **Date:** 2026-12-26 · **By:** `[Antigravity]`
+- **Decision:** Store shared rules in `AGENTS.md` (natively discovered by Antigravity, imported by `CLAUDE.md` via `@AGENTS.md`) and shared live state/messages/decisions in `.ai/`.
+- **Why:** Zero rule duplication, pure git-tracked Markdown, works across local machines and cloud VMs with zero extra infrastructure.

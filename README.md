@@ -29,3 +29,12 @@ Download the latest APK (`OddShot-v1.3.0-debug.apk`) from the [Releases page](ht
 ```bash
 gradle testDebugUnitTest assembleDebug
 ```
+
+## Multi-Agent Development (Antigravity ↔ Claude Code)
+This repo uses a shared, git-versioned collaboration workspace so **Antigravity** and **Claude Code** stay synchronized on every change:
+- [AGENTS.md](AGENTS.md) — single source of truth for project rules, architecture, and sync protocol (loaded automatically by Antigravity and imported by [CLAUDE.md](CLAUDE.md)).
+- [`.ai/STATE.md`](.ai/STATE.md) — live version, build/test status, active owner, and priorities.
+- [`.ai/HANDOFF.md`](.ai/HANDOFF.md) — structured mailbox for audits, questions, and task handoffs.
+- [`.ai/CHANGELOG_AI.md`](.ai/CHANGELOG_AI.md) — append-only log of every agent change.
+- [`.ai/DECISIONS.md`](.ai/DECISIONS.md) — settled architecture and design decisions (ADR-lite).
+- Run `./.ai/sync.sh status` at the start of any session.
