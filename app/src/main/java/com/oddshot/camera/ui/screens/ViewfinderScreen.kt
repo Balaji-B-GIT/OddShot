@@ -5,10 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
@@ -28,9 +28,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -38,6 +36,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oddshot.camera.data.MediaRepository
@@ -46,9 +45,6 @@ import com.oddshot.camera.engine.*
 import com.oddshot.camera.model.*
 import com.oddshot.camera.ui.components.*
 import com.oddshot.camera.ui.theme.contrastInk
-import com.oddshot.camera.ui.theme.darken
-import com.oddshot.camera.ui.theme.isLightSurface
-import com.oddshot.camera.ui.theme.lighten
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -81,12 +77,9 @@ fun ViewfinderScreen(
     val scope = rememberCoroutineScope()
     val tiltState by tiltSensor.state.collectAsState()
 
-    val bodyColor = Color(skin.bodyColor)
-    val topPlateColor = Color(skin.topPlateColor)
+    val topPuckInk = Color(skin.topPlateColor).contrastInk()
     val accent = Color(skin.accentColor)
-    val plateInk = topPlateColor.contrastInk()
-    val bodyInk = bodyColor.contrastInk()
-    val isLightBody = bodyColor.isLightSurface()
+    val dialColor = Color(skin.dialColor)
 
     val lenses by cameraController.lenses.collectAsState()
     val currentLens by cameraController.currentLens.collectAsState()
@@ -104,6 +97,7 @@ fun ViewfinderScreen(
     val activeLensAttachment = remember(prefs.activeLensId) { LensAttachmentCatalog.byId(prefs.activeLensId) }
 
     var captureMode by remember { mutableStateOf(CaptureMode.PHOTO) }
+    var selectedManualParam by remember { mutableStateOf("SHUTTER") } // "EV" | "SHUTTER" | "ISO" | "WB"
     var showFocusRing by remember { mutableStateOf(false) }
     var isCapturing by remember { mutableStateOf(false) }
     var timerJob by remember { mutableStateOf<Job?>(null) }
@@ -113,17 +107,37 @@ fun ViewfinderScreen(
     var recordingSeconds by remember { mutableIntStateOf(0) }
     var histogram by remember { mutableStateOf(HistogramData()) }
     var currentLeakSeed by remember { mutableIntStateOf(0) }
-
     var firstFrameBmp by remember { mutableStateOf<Bitmap?>(null) }
 
-    // Last shot Polaroid thumbnail + slide-down instant print review card
+    // Floating transient dial HUD pill (disappears cleanly so viewfinder stays pure!)
+    var dialHudText by remember { mutableStateOf("") }
+    var dialHudSub by remember { mutableStateOf("") }
+    var dialHudAccent by remember { mutableStateOf(accent) }
+    var dialHudTrigger by remember { mutableIntStateOf(0) }
+    var dialHudVisible by remember { mutableStateOf(false) }
+
+    fun showDialHud(title: String, subtitle: String, color: Color = accent) {
+        dialHudText = title
+        dialHudSub = subtitle
+        dialHudAccent = color
+        dialHudVisible = true
+        dialHudTrigger++
+    }
+
+    LaunchedEffect(dialHudTrigger) {
+        if (dialHudVisible) {
+            delay(1300)
+            dialHudVisible = false
+        }
+    }
+
+    // Last shot thumbnail + instant review toast
     var lastThumb by remember { mutableStateOf<Bitmap?>(null) }
     var lastSavedUri by remember { mutableStateOf<Uri?>(null) }
     var reviewToastVisible by remember { mutableStateOf(false) }
     var reviewTrigger by remember { mutableIntStateOf(0) }
-    var freshShotPulse by remember { mutableIntStateOf(0) }
 
-    // Load active 3D LUT bitmap atlas safely off the UI thread
+    // Load active 3D LUT bitmap atlas off main thread
     var activeLut by remember { mutableStateOf<CubeLut3D?>(null) }
     var activeLutBitmap by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(prefs.activeLutId, luts) {
@@ -147,6 +161,23 @@ fun ViewfinderScreen(
         }
     }
 
+    // Keep SettingsSheet's Pro/Manual toggle in sync with the physical A ↔ M puck
+    LaunchedEffect(prefs.proModeEnabled) {
+        val wantManual = prefs.proModeEnabled
+        if (wantManual != controls.isManualMode) {
+            val nextMode = if (wantManual) ExposureMode.MANUAL else ExposureMode.AUTO
+            cameraController.updateControls {
+                it.copy(
+                    exposureMode = nextMode,
+                    isFocusManual = if (nextMode == ExposureMode.AUTO) false else it.isFocusManual,
+                    isWbAuto = if (nextMode == ExposureMode.AUTO) true else it.isWbAuto,
+                    aeAfLocked = if (nextMode == ExposureMode.AUTO) false else it.aeAfLocked
+                )
+            }
+            if (nextMode == ExposureMode.AUTO) showFocusRing = false
+        }
+    }
+
     LaunchedEffect(isRecording) {
         if (isRecording) {
             recordingSeconds = 0
@@ -159,7 +190,7 @@ fun ViewfinderScreen(
 
     LaunchedEffect(reviewTrigger) {
         if (reviewToastVisible) {
-            delay(3800)
+            delay(3400)
             reviewToastVisible = false
         }
     }
@@ -168,9 +199,11 @@ fun ViewfinderScreen(
     val effectiveDateFmt = if (prefs.dateStampOverride) prefs.dateStampFormat
     else if (activeCamera.defaultDateStamp) DateStampFormat.CLASSIC_YYMMDD else DateStampFormat.OFF
 
+    val isManualActive = controls.isManualMode
+
     val uniforms = remember(
         activeCamera, activeProfile, prefs, activeLensAttachment, activeLut,
-        controls.evCompensation, firstFrameBmp, captureMode, currentLeakSeed
+        controls.evCompensation, firstFrameBmp, captureMode, currentLeakSeed, isManualActive
     ) {
         val gpuSize = activeLut?.let { LutParser.gpuLutSize(it).toFloat() } ?: 0f
         FilmShaderUniforms.fromCamera(
@@ -181,7 +214,7 @@ fun ViewfinderScreen(
             lutSize = gpuSize,
             lutIntensity = prefs.lutIntensity,
             hdrAmount = prefs.hdrLevel.amount,
-            showZebras = prefs.showZebras && prefs.proModeEnabled,
+            showZebras = prefs.showZebras && isManualActive,
             zebraThreshold = prefs.zebraThreshold,
             showPeaking = prefs.showFocusPeaking && controls.isFocusManual,
             peakingColor = prefs.peakingColor,
@@ -196,7 +229,6 @@ fun ViewfinderScreen(
         )
     }
 
-    // Drum dial cycles ONLY photo stocks unless the user explicitly picked a camcorder from the Shelf!
     val orderedPhotoCameras = remember(prefs.cameraOrder, prefs.hiddenCameraIds) {
         val byId = FilmCameraCatalog.PHOTO_CAMERAS.associateBy { it.id }
         val ordered = prefs.cameraOrder.mapNotNull { byId[it] } +
@@ -217,32 +249,21 @@ fun ViewfinderScreen(
                 dateStampOverride = false
             )
         }
+        showDialHud(next.name, next.vibeLabel, Color(next.accentHex))
         soundEngine.play(SoundEngine.SoundKey.DIAL_TICK, 0.78f)
         hapticsEngine.dialTick()
     }
 
-    fun applyDialStep(assignment: DialAssignment, step: Int) {
-        when (assignment) {
-            DialAssignment.STYLE -> stepFilmStock(step)
-            DialAssignment.EV -> {
+    fun scrubParam(param: String, step: Int) {
+        when (param) {
+            "EV" -> {
                 cameraController.updateControls { c ->
-                    c.copy(evCompensation = (c.evCompensation + step * 0.25f).coerceIn(-3f, 3f))
+                    val next = (c.evCompensation + step * 0.25f).coerceIn(-3f, 3f)
+                    showDialHud("EV ${String.format("%+.2f", next)}", "Exposure", accent)
+                    c.copy(evCompensation = next)
                 }
-                soundEngine.play(SoundEngine.SoundKey.DIAL_TICK, 0.65f)
-                hapticsEngine.dialTick()
             }
-            DialAssignment.ISO -> {
-                val stops = listOf(50, 100, 200, 400, 800, 1600, 3200)
-                cameraController.updateControls { c ->
-                    val idx = stops.indexOfFirst { it >= c.iso }.takeIf { it >= 0 } ?: 1
-                    val nextIso = stops[(idx + step).coerceIn(0, stops.lastIndex)]
-                    val nextMode = if (c.exposureMode == ExposureMode.MANUAL) ExposureMode.MANUAL else ExposureMode.ISO_PRIORITY
-                    c.copy(exposureMode = nextMode, iso = nextIso)
-                }
-                soundEngine.play(SoundEngine.SoundKey.DIAL_TICK, 0.65f)
-                hapticsEngine.dialTick()
-            }
-            DialAssignment.SHUTTER -> {
+            "SHUTTER" -> {
                 val speedsNs = listOf(
                     250_000L, 500_000L, 1_000_000L, 2_000_000L, 4_000_000L,
                     8_000_000L, 16_666_666L, 33_333_333L, 66_666_666L, 125_000_000L, 250_000_000L
@@ -251,42 +272,73 @@ fun ViewfinderScreen(
                     val idx = speedsNs.indexOfFirst { it >= c.shutterSpeedNs }.takeIf { it >= 0 } ?: 5
                     val nextSs = speedsNs[(idx + step).coerceIn(0, speedsNs.lastIndex)]
                     val nextMode = if (c.exposureMode == ExposureMode.MANUAL) ExposureMode.MANUAL else ExposureMode.SHUTTER_PRIORITY
+                    val label = ManualControlsState(shutterSpeedNs = nextSs, exposureMode = ExposureMode.MANUAL).formatShutter()
+                    showDialHud(label, "Shutter Speed", accent)
                     c.copy(exposureMode = nextMode, shutterSpeedNs = nextSs)
                 }
-                soundEngine.play(SoundEngine.SoundKey.DIAL_TICK, 0.65f)
-                hapticsEngine.dialTick()
             }
-            DialAssignment.WHITE_BALANCE -> {
+            "ISO" -> {
+                val stops = listOf(50, 100, 200, 400, 800, 1600, 3200)
                 cameraController.updateControls { c ->
-                    c.copy(isWbAuto = false, whiteBalanceKelvin = (c.whiteBalanceKelvin + step * 250).coerceIn(2500, 8500))
+                    val idx = stops.indexOfFirst { it >= c.iso }.takeIf { it >= 0 } ?: 1
+                    val nextIso = stops[(idx + step).coerceIn(0, stops.lastIndex)]
+                    val nextMode = if (c.exposureMode == ExposureMode.MANUAL) ExposureMode.MANUAL else ExposureMode.ISO_PRIORITY
+                    showDialHud("ISO $nextIso", "Sensitivity", accent)
+                    c.copy(exposureMode = nextMode, iso = nextIso)
                 }
-                soundEngine.play(SoundEngine.SoundKey.DIAL_TICK, 0.6f)
-                hapticsEngine.dialTick()
             }
-            DialAssignment.GRAIN -> {
-                settings.updatePreferences {
-                    it.copy(filmIntensity = (it.filmIntensity + step * 0.08f).coerceIn(0f, 1f))
-                }
-                soundEngine.play(SoundEngine.SoundKey.DIAL_TICK, 0.55f)
-                hapticsEngine.dialTick()
-            }
-            DialAssignment.ZOOM -> {
+            "WB" -> {
                 cameraController.updateControls { c ->
-                    c.copy(zoomRatio = (c.zoomRatio + step * 0.2f).coerceIn(c.minZoom, c.maxZoom))
+                    val nextK = (c.whiteBalanceKelvin + step * 200).coerceIn(2500, 8500)
+                    showDialHud("${nextK}K", "White Balance", accent)
+                    c.copy(isWbAuto = false, whiteBalanceKelvin = nextK)
                 }
-                hapticsEngine.focusTick()
+            }
+            "GRAIN" -> {
+                val cur = settings.preferences.value.filmIntensity
+                val next = (cur + step * 0.08f).coerceIn(0f, 1.5f)
+                settings.updatePreferences { it.copy(filmIntensity = next) }
+                showDialHud("${(next * 100).toInt()}%", "Film Strength", accent)
+            }
+            "ZOOM" -> {
+                cameraController.updateControls { c ->
+                    val nextZ = (c.zoomRatio + step * 0.15f).coerceIn(c.minZoom, c.maxZoom)
+                    showDialHud(String.format("%.1f×", nextZ), "Digital Zoom", accent)
+                    c.copy(zoomRatio = nextZ)
+                }
             }
         }
+        soundEngine.play(SoundEngine.SoundKey.DIAL_TICK, 0.65f)
+        hapticsEngine.dialTick()
     }
 
-    fun dialValueLabel(assignment: DialAssignment): String = when (assignment) {
-        DialAssignment.STYLE -> activeCamera.code
-        DialAssignment.EV -> controls.formatEv()
-        DialAssignment.ISO -> controls.formatIso()
-        DialAssignment.SHUTTER -> controls.formatShutter()
-        DialAssignment.WHITE_BALANCE -> controls.formatWb()
-        DialAssignment.GRAIN -> "${(prefs.filmIntensity * 100).toInt()}%"
-        DialAssignment.ZOOM -> String.format("%.1f×", controls.zoomRatio)
+    fun scrubActionDial(step: Int) {
+        val param = if (!isManualActive) "EV" else selectedManualParam
+        scrubParam(param, step)
+    }
+
+    fun scrubShutterWheel(step: Int) {
+        val assigned = settings.preferences.value.shutterWheelAssignment
+        val param = when (assigned) {
+            DialAssignment.STYLE -> { stepFilmStock(step); return }
+            DialAssignment.EV -> "EV"
+            DialAssignment.SHUTTER -> "SHUTTER"
+            DialAssignment.ISO -> "ISO"
+            DialAssignment.WHITE_BALANCE -> "WB"
+            DialAssignment.GRAIN -> "GRAIN"
+            DialAssignment.ZOOM -> "ZOOM"
+        }
+        scrubParam(param, step)
+    }
+
+    fun cyclePhysicalLens(step: Int) {
+        if (isRecording || lenses.isEmpty()) return
+        val idx = lenses.indexOfFirst { it.id == currentLens?.id }.coerceAtLeast(0)
+        val next = lenses[(idx + step + lenses.size) % lenses.size]
+        cameraController.switchLens(next)
+        showDialHud(if (next.isFront) "Front" else "${next.label} Lens", "${next.focalEquivMm}mm eq", Color.White)
+        soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.78f)
+        hapticsEngine.dialTick()
     }
 
     fun executeShutter() {
@@ -348,7 +400,7 @@ fun ViewfinderScreen(
                 screenGelFlashVisible = true
                 delay(120)
             }
-            flashOverlayAlpha = 0.84f
+            flashOverlayAlpha = 0.86f
 
             val wantRaw = prefs.processingMode == ProcessingMode.RAW_PLUS_JPG && (currentLens?.supportsRaw == true)
             val shotSeed = if (prefs.randomLightLeak) Random.nextInt(1, 1000) else currentLeakSeed
@@ -368,7 +420,7 @@ fun ViewfinderScreen(
                     isCapturing = false
                     soundEngine.play(SoundEngine.SoundKey.FILM_WIND, 0.75f)
                     val label = if (captureMode == CaptureMode.HALF_FRAME) "Half-Frame 1/2" else "Double Exp 1/2"
-                    Toast.makeText(context, "$label snapped! Take shot 2.", Toast.LENGTH_SHORT).show()
+                    showDialHud(label, "Snap shot 2!", accent)
                     return@capturePhoto
                 }
 
@@ -445,7 +497,6 @@ fun ViewfinderScreen(
                         true
                     )
 
-                    // Let GC reclaim prevFrame safely after GL thread releases its texture upload reference
                     bundle.bitmap.recycle()
                     processed.recycle()
 
@@ -454,7 +505,6 @@ fun ViewfinderScreen(
                         lastSavedUri = savedUri
                         reviewToastVisible = savedUri != null
                         reviewTrigger++
-                        freshShotPulse++
                         isCapturing = false
                     }
                 }
@@ -466,178 +516,194 @@ fun ViewfinderScreen(
         if (externalShutterTrigger > 0) executeShutter()
     }
 
-    // === FULL-SCREEN PHYSICAL 3D CAMERA SHELL ===
-    CameraBodyChassis(
+    // === 1:1 (NOT BORING) CAMERA RESPONSIVE BODY SHELL ===
+    NotBoringBodyShell(
         skin = skin,
         tiltX = tiltState.x,
-        tiltY = tiltState.y,
-        topPlateHeightDp = 56.dp
+        tiltY = tiltState.y
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // === TOP PLATE: Clean physical push-buttons + classic film frame window ===
-            Row(
+            val safeW = maxWidth
+            val safeH = maxHeight
+
+            // Exact measured iOS (Not Boring) Camera 1287/1328 ratios scaled responsively
+            // across 16:9, 19.5:9, 20:9, 21:9 & compact 360dp Android displays.
+            val sidePad = (safeW * 0.062f).coerceIn(18.dp, 26.dp)
+            val deckGap = (safeH * 0.014f).coerceIn(8.dp, 14.dp)
+            val topDeckH = (safeH * 0.165f).coerceIn(106.dp, 148.dp)
+            val bottomDeckH = (safeH * 0.178f).coerceIn(114.dp, 154.dp)
+            val sideColW = (safeW * 0.160f).coerceIn(52.dp, 66.dp)
+            val roundBtnSize = minOf(sideColW, (topDeckH - 12.dp) * 0.5f).coerceIn(46.dp, 62.dp)
+            val drumHorizontalH = (topDeckH * 0.72f).coerceIn(76.dp, 108.dp)
+            val drumMaxW = (safeW - sidePad * 2 - sideColW * 2 - 28.dp).coerceAtLeast(96.dp)
+            val drumHorizontalW = minOf(drumMaxW, drumHorizontalH * 1.44f)
+            val shutterDiameter = minOf(bottomDeckH * 0.98f, safeW * 0.39f).coerceIn(104.dp, 150.dp)
+
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxSize()
+                    .padding(horizontal = sidePad, vertical = (safeH * 0.012f).coerceIn(6.dp, 12.dp)),
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
+                // =========================================================================
+                // TOP DECK (Exact 1:1 match to screenshots 1287 & 1328!)
+                // [Sliders / Mode(A↔M)]   [PURPLE HORIZONTAL DRUM]   [VERTICAL FLASH SWITCH]
+                // =========================================================================
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(topDeckH),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
                 ) {
-                    // Customize 3D Body Button (morphs smoothly into Customizer!)
-                    HardwareRoundPuck(
-                        skin = skin,
-                        size = 40.dp,
-                        onClick = {
-                            soundEngine.play(SoundEngine.SoundKey.MORPH_WHOOSH, 0.7f)
-                            hapticsEngine.toggleClick()
-                            onOpenCustomizer()
-                        }
+                    // Left stacked circular 3D pucks: Settings (top) + Mode A/M/S/I (bottom)
+                    Column(
+                        modifier = Modifier
+                            .width(sideColW)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(
-                            Icons.Rounded.Palette,
-                            contentDescription = "Customize Body",
-                            tint = accent,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    // Flash quick toggle
-                    HardwareRoundPuck(
-                        skin = skin,
-                        size = 38.dp,
-                        isActive = prefs.flashMode != FlashMode.OFF,
-                        onClick = {
-                            val vals = FlashMode.entries
-                            val next = vals[(vals.indexOf(prefs.flashMode) + 1) % vals.size]
-                            settings.updatePreferences { it.copy(flashMode = next) }
-                            cameraController.setFlashMode(next)
-                            soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.68f)
-                            hapticsEngine.toggleClick()
-                        }
-                    ) {
-                        val icon = when (prefs.flashMode) {
-                            FlashMode.OFF -> Icons.Rounded.FlashOff
-                            FlashMode.AUTO -> Icons.Rounded.FlashAuto
-                            FlashMode.ON -> Icons.Rounded.FlashOn
-                            FlashMode.TORCH -> Icons.Rounded.FlashlightOn
-                        }
-                        Icon(
-                            icon,
-                            contentDescription = "Flash ${prefs.flashMode.label}",
-                            tint = if (prefs.flashMode != FlashMode.OFF) accent.contrastInk() else plateInk.copy(alpha = 0.85f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                // Signature embossed top-plate badge + spinning 35mm frame counter window
-                AnalogFrameCounter(
-                    frameNumber = prefs.rollFrameCounter,
-                    skin = skin,
-                    onClick = {
-                        soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.65f)
-                        hapticsEngine.toggleClick()
-                        onOpenShelf()
-                    }
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Front/Back flip puck
-                    if (lenses.any { it.isFront } && !isRecording) {
-                        HardwareRoundPuck(
+                        NotBoringRoundPuck(
                             skin = skin,
-                            size = 38.dp,
+                            size = roundBtnSize,
+                            tiltX = tiltState.x,
+                            tiltY = tiltState.y,
                             onClick = {
-                                cameraController.flipFrontBack()
-                                soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.76f)
+                                soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.70f)
                                 hapticsEngine.toggleClick()
+                                onOpenSettings()
                             }
                         ) {
                             Icon(
-                                Icons.Rounded.Cameraswitch,
-                                contentDescription = "Flip Camera",
-                                tint = plateInk.copy(alpha = 0.88f),
-                                modifier = Modifier.size(18.dp)
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "Settings",
+                                tint = topPuckInk,
+                                modifier = Modifier.size((roundBtnSize * 0.44f).coerceIn(18.dp, 24.dp))
+                            )
+                        }
+
+                        NotBoringRoundPuck(
+                            skin = skin,
+                            size = roundBtnSize,
+                            tiltX = tiltState.x,
+                            tiltY = tiltState.y,
+                            onClick = {
+                                val nextMode = if (isManualActive) ExposureMode.AUTO else ExposureMode.MANUAL
+                                cameraController.updateControls {
+                                    it.copy(
+                                        exposureMode = nextMode,
+                                        isFocusManual = if (nextMode == ExposureMode.AUTO) false else it.isFocusManual,
+                                        isWbAuto = if (nextMode == ExposureMode.AUTO) true else it.isWbAuto,
+                                        aeAfLocked = if (nextMode == ExposureMode.AUTO) false else it.aeAfLocked
+                                    )
+                                }
+                                settings.updatePreferences { it.copy(proModeEnabled = nextMode != ExposureMode.AUTO) }
+                                if (nextMode == ExposureMode.AUTO) showFocusRing = false
+                                showDialHud(
+                                    if (nextMode == ExposureMode.AUTO) "Auto Mode" else "Manual Mode",
+                                    if (nextMode == ExposureMode.AUTO) "Point & Shoot" else "Tap bottom strip or drag ring",
+                                    accent
+                                )
+                                soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.80f, if (nextMode == ExposureMode.AUTO) 0.92f else 1.08f)
+                                hapticsEngine.toggleClick()
+                            }
+                        ) {
+                            Text(
+                                text = controls.exposureMode.shortLabel,
+                                fontSize = (roundBtnSize.value * 0.40f).coerceIn(16f, 22f).sp,
+                                fontWeight = FontWeight.Black,
+                                color = if (isManualActive) accent else topPuckInk,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
 
-                    // Settings gear puck
-                    HardwareRoundPuck(
-                        skin = skin,
-                        size = 40.dp,
-                        onClick = {
-                            soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.68f)
-                            hapticsEngine.toggleClick()
-                            onOpenSettings()
-                        }
-                    ) {
-                        Icon(
-                            Icons.Rounded.Tune,
-                            contentDescription = "Settings",
-                            tint = plateInk,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // === INSET RECESSED PHYSICAL VIEWFINDER GLASS ===
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .shadow(elevation = 10.dp, shape = RoundedCornerShape(26.dp))
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(Color(0xFF0A0A0D))
-                    .border(
-                        width = 4.5.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                if (isLightBody) Color(0xFF28262B) else Color.Black.copy(alpha = 0.92f),
-                                if (isLightBody) Color(0xFF47434B) else topPlateColor.lighten(0.18f),
-                                Color.Black.copy(alpha = 0.88f)
-                            )
-                        ),
-                        shape = RoundedCornerShape(26.dp)
+                    // Center chunky purple/dial-colored horizontal 3D ribbed drum cylinder (aspect ~1.36–1.44!)
+                    HorizontalRibbedDrumDial(
+                        dialColor = dialColor,
+                        tiltX = tiltState.x,
+                        tiltY = tiltState.y,
+                        onStep = { step -> stepFilmStock(step) },
+                        onTap = {
+                            if (!isRecording) {
+                                soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.72f)
+                                hapticsEngine.toggleClick()
+                                onOpenShelf()
+                            }
+                        },
+                        modifier = Modifier
+                            .width(drumHorizontalW)
+                            .height(drumHorizontalH)
                     )
-                    .padding(3.dp),
-                contentAlignment = Alignment.Center
-            ) {
+
+                    // Right tall vertical physical Flash Toggle Switch (glowing red-orange ON / dark OFF!)
+                    VerticalFlashToggle(
+                        flashMode = prefs.flashMode,
+                        skin = skin,
+                        tiltX = tiltState.x,
+                        tiltY = tiltState.y,
+                        onToggle = {
+                            val vals = listOf(FlashMode.OFF, FlashMode.ON, FlashMode.AUTO, FlashMode.TORCH)
+                            val curFlash = settings.preferences.value.flashMode
+                            val next = vals[(vals.indexOf(curFlash) + 1) % vals.size]
+                            settings.updatePreferences { it.copy(flashMode = next) }
+                            cameraController.setFlashMode(next)
+                            showDialHud(
+                                "Flash ${next.label}",
+                                if (next == FlashMode.OFF) "Disabled" else "Ready",
+                                if (next == FlashMode.OFF) Color.White else Color(0xFFFF5A36)
+                            )
+                            soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.78f, if (next == FlashMode.OFF) 0.9f else 1.1f)
+                            hapticsEngine.toggleClick()
+                        },
+                        modifier = Modifier
+                            .width(sideColW)
+                            .fillMaxHeight()
+                    )
+                }
+
+                Spacer(Modifier.height(deckGap))
+
+                // =========================================================================
+                // INSET VIEWFINDER (Exact 1:1 clean rounded inset frame matching 1287 & 1328!)
+                // =========================================================================
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color.Black),
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black)
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.85f), Color.White.copy(alpha = 0.08f))
+                            ),
+                            shape = RoundedCornerShape(14.dp)
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     if (hasCameraPermission) {
+                        val isSpecialRatio = captureMode == CaptureMode.HALF_FRAME || prefs.aspectRatio != AspectRatio.RATIO_4_3
                         val targetPreviewRatio = if (captureMode == CaptureMode.HALF_FRAME) 0.68f else prefs.aspectRatio.previewRatio
                         Box(
-                            modifier = Modifier
-                                .aspectRatio(targetPreviewRatio, matchHeightConstraintsFirst = true)
-                                .clip(RoundedCornerShape(6.dp))
+                            modifier = (if (isSpecialRatio) {
+                                Modifier.aspectRatio(targetPreviewRatio, matchHeightConstraintsFirst = true)
+                            } else {
+                                Modifier.fillMaxSize()
+                            }).clip(RoundedCornerShape(if (isSpecialRatio) 4.dp else 14.dp))
                         ) {
                             GlCameraPreview(
                                 uniforms = uniforms,
                                 lutBitmap = activeLutBitmap,
                                 doubleExposureBitmap = if (captureMode == CaptureMode.DOUBLE_EXP) firstFrameBmp else null,
-                                sampleHistogram = prefs.showHistogram && prefs.proModeEnabled,
+                                sampleHistogram = prefs.showHistogram && isManualActive,
                                 feedAspectRatio = feedAspectRatio,
                                 accentColor = accent,
                                 onSurfaceTextureReady = { st: SurfaceTexture ->
@@ -669,9 +735,10 @@ fun ViewfinderScreen(
                                 modifier = Modifier.fillMaxSize()
                             )
 
-                            // Gentle viewfinder guides (only grid/level if enabled; date stamp glow)
-                            CompositionGridOverlay(gridType = if (prefs.proModeEnabled) prefs.gridType else GridType.OFF)
-                            if (prefs.showHorizonLevel && prefs.proModeEnabled) {
+                            // Signature crisp subtle 3×3 viewfinder grid (matches 1287 & 1328!)
+                            CompositionGridOverlay(gridType = prefs.gridType)
+
+                            if (prefs.showHorizonLevel && isManualActive) {
                                 HorizonLevelOverlay(
                                     rollDegrees = tiltState.rollDegrees,
                                     pitchDegrees = tiltState.pitchDegrees,
@@ -679,9 +746,10 @@ fun ViewfinderScreen(
                                     modifier = Modifier.align(Alignment.Center)
                                 )
                             }
+
                             DateStampPreview(
                                 format = effectiveDateFmt,
-                                modifier = Modifier.align(Alignment.BottomEnd)
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = if (isManualActive) 64.dp else 0.dp)
                             )
                         }
                     } else {
@@ -690,31 +758,27 @@ fun ViewfinderScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.padding(24.dp)
                         ) {
-                            Icon(Icons.Rounded.CameraAlt, null, tint = accent, modifier = Modifier.size(48.dp))
-                            Text("Ready to Shoot!", color = Color.White, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                            Icon(Icons.Rounded.CameraAlt, null, tint = accent, modifier = Modifier.size(44.dp))
+                            Text("Camera Access", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                             Text(
-                                "OddShot needs camera access.\nEverything stays 100% private on your phone.",
-                                color = Color.White.copy(alpha = 0.65f),
-                                fontSize = 12.sp
+                                "OddShot processes every photo 100% privately on your device.",
+                                color = Color.White.copy(alpha = 0.62f),
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center
                             )
-                            TactilePillButton(text = "ENABLE CAMERA", active = true, skin = skin, onClick = onRequestPermissions, height = 42.dp)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White)
+                                    .clickable(onClick = onRequestPermissions)
+                                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                            ) {
+                                Text("Enable Camera", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            }
                         }
                     }
 
-                    // Subtle physical curved glass corner reflection sheen
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawLine(
-                            brush = Brush.linearGradient(
-                                listOf(Color.White.copy(alpha = 0.14f), Color.Transparent),
-                                start = Offset(0f, 0f),
-                                end = Offset(size.width * 0.45f, size.height * 0.25f)
-                            ),
-                            start = Offset(12.dp.toPx(), 0f),
-                            end = Offset(size.width * 0.45f, size.height * 0.12f),
-                            strokeWidth = 6.dp.toPx()
-                        )
-                    }
-
+                    // Subtle error banner
                     cameraError?.let { err ->
                         Box(
                             modifier = Modifier
@@ -728,6 +792,7 @@ fun ViewfinderScreen(
                         }
                     }
 
+                    // Camcorder HUD only when user chose a camcorder from the Shelf
                     if (captureMode == CaptureMode.VIDEO) {
                         CamcorderHudOverlay(
                             cameraCode = activeCamera.code,
@@ -740,9 +805,9 @@ fun ViewfinderScreen(
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = if (prefs.showHistogram && prefs.proModeEnabled) 104.dp else 44.dp, end = 10.dp)
+                                    .padding(top = if (prefs.showHistogram && isManualActive) 104.dp else 44.dp, end = 10.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color.Black.copy(alpha = 0.66f))
+                                    .background(Color.Black.copy(alpha = 0.64f))
                                     .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
                                     .clickable {
                                         val fallback = orderedPhotoCameras.firstOrNull() ?: FilmCameraCatalog.PHOTO_CAMERAS.first()
@@ -756,7 +821,8 @@ fun ViewfinderScreen(
                         }
                     }
 
-                    if (prefs.showHistogram && prefs.proModeEnabled) {
+                    // Live histogram in Manual mode only
+                    if (prefs.showHistogram && isManualActive) {
                         LiveHistogramOverlay(
                             data = histogram,
                             modifier = Modifier
@@ -765,62 +831,206 @@ fun ViewfinderScreen(
                         )
                     }
 
-                    // Minimal contextual status pills (only shown when active!)
+                    // Minimal active-feature badges top-left
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(top = if (captureMode == CaptureMode.VIDEO) 42.dp else 10.dp, start = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (activeLensAttachment.type != LensType.NONE) StatusChip(activeLensAttachment.code, Color(activeLensAttachment.accentHex))
-                        if (activeLut != null) StatusChip("LUT", accent)
-                        if (prefs.proModeEnabled && prefs.processingMode == ProcessingMode.RAW_PLUS_JPG && currentLens?.supportsRaw == true) StatusChip("DNG", Color(0xFF34D399))
-                        if (controls.aeAfLocked) StatusChip("LOCK", Color(0xFFFFD166))
-                        if (captureMode == CaptureMode.DOUBLE_EXP) StatusChip(if (firstFrameBmp == null) "2X • 1/2" else "2X • 2/2", Color(0xFFFFD166))
-                        if (captureMode == CaptureMode.HALF_FRAME) StatusChip(if (firstFrameBmp == null) "½ • 1/2" else "½ • 2/2", Color(0xFF60B5FF))
+                        if (activeLensAttachment.type != LensType.NONE) MiniBadge(activeLensAttachment.code, Color(activeLensAttachment.accentHex))
+                        if (activeLut != null) MiniBadge("LUT", accent)
+                        if (captureMode == CaptureMode.DOUBLE_EXP) MiniBadge(if (firstFrameBmp == null) "2X 1/2" else "2X 2/2", Color(0xFFFFD166))
+                        if (captureMode == CaptureMode.HALF_FRAME) MiniBadge(if (firstFrameBmp == null) "½ 1/2" else "½ 2/2", Color(0xFF60B5FF))
                     }
 
-                    // Clean optical zoom pill selector (rear lenses only)
-                    if (lenses.isNotEmpty() && currentLens?.isFront != true && !isRecording && !showFocusRing) {
-                        Row(
+                    // Floating transient glass indicator pill when turning top Style or right Action drum
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = dialHudVisible && dialHudText.isNotEmpty() && !reviewToastVisible,
+                        enter = fadeIn() + scaleIn(initialScale = 0.90f),
+                        exit = fadeOut() + scaleOut(targetScale = 0.92f),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 12.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Color.Black.copy(alpha = 0.54f))
-                                .border(0.9.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(18.dp))
-                                .padding(horizontal = 4.dp, vertical = 3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xCC0C0C10))
+                                .border(0.9.dp, dialHudAccent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
                         ) {
-                            lenses.filter { !it.isFront }.forEach { lens ->
-                                val sel = currentLens?.id == lens.id
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (sel) accent else Color.Transparent)
-                                        .clickable {
-                                            cameraController.switchLens(lens)
-                                            soundEngine.play(SoundEngine.SoundKey.DIAL_TICK, 0.72f)
-                                            hapticsEngine.dialTick()
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = lens.label,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Black,
-                                        color = if (sel) accent.contrastInk() else Color.White
-                                    )
-                                }
+                            Text(dialHudText, fontSize = 13.sp, fontWeight = FontWeight.Black, color = Color.White, maxLines = 1)
+                            if (dialHudSub.isNotEmpty()) {
+                                Text(dialHudSub, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = dialHudAccent, maxLines = 1)
                             }
                         }
                     }
 
+                    // Instant review toast after every capture (Edit / Share / Trash)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = reviewToastVisible && lastThumb != null,
+                        enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+                        exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .shadow(10.dp, RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xEB141418))
+                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Image(
+                                bitmap = lastThumb!!.asImageBitmap(),
+                                contentDescription = "Saved photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp))
+                            )
+                            Text(activeCamera.name, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            IconButton(
+                                onClick = { lastSavedUri?.let { reviewToastVisible = false; onOpenPhotoLab(it) } },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Rounded.AutoFixHigh, "Edit", tint = accent, modifier = Modifier.size(16.dp)) }
+                            IconButton(
+                                onClick = {
+                                    lastSavedUri?.let { u ->
+                                        val i = Intent(Intent.ACTION_SEND).apply {
+                                            type = "image/jpeg"
+                                            putExtra(Intent.EXTRA_STREAM, u)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(i, "Share Photo"))
+                                    }
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Rounded.Share, "Share", tint = Color.White, modifier = Modifier.size(15.dp)) }
+                            IconButton(
+                                onClick = {
+                                    lastSavedUri?.let { u ->
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { mediaRepository.deleteMedia(u) }
+                                            reviewToastVisible = false
+                                            lastSavedUri = null
+                                            lastThumb = null
+                                            Toast.makeText(context, "Trashed", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Rounded.DeleteOutline, "Trash", tint = Color(0xFFFF6B6B), modifier = Modifier.size(16.dp)) }
+                        }
+                    }
+
+                    // Bottom-inside edge:
+                    // - In Auto mode: whisper-quiet discreet Gallery thumbnail (left) + Customize palette dot (right)
+                    //   so the 3-control bottom deck stays 100.0% PURE 1:1 (Not Boring) Camera!
+                    // - In Manual mode: exact 1:1 minimalist telemetry strip from screenshot 1287!
+                    if (isManualActive && !showFocusRing) {
+                        Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                            // Subtle quick row for MF Focus Ring + aspect + timer
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                TinyGlassAction("MF") { showFocusRing = true; hapticsEngine.toggleClick() }
+                                TinyGlassAction(prefs.aspectRatio.label) {
+                                    val vals = AspectRatio.entries
+                                    val next = vals[(vals.indexOf(prefs.aspectRatio) + 1) % vals.size]
+                                    settings.updatePreferences { it.copy(aspectRatio = next) }
+                                    hapticsEngine.toggleClick()
+                                }
+                                TinyGlassAction(if (prefs.selfTimer == SelfTimer.OFF) "TMR" else prefs.selfTimer.label) {
+                                    val vals = SelfTimer.entries
+                                    val next = vals[(vals.indexOf(prefs.selfTimer) + 1) % vals.size]
+                                    settings.updatePreferences { it.copy(selfTimer = next) }
+                                    hapticsEngine.toggleClick()
+                                }
+                                TinyGlassAction(if (controls.aeAfLocked) "LOCK" else "AE") {
+                                    cameraController.updateControls { it.copy(aeAfLocked = !it.aeAfLocked) }
+                                    hapticsEngine.focusLock()
+                                }
+                            }
+                            ViewfinderManualReadoutBar(
+                                evCompensation = controls.evCompensation,
+                                shutterLabel = if (controls.isShutterManual) controls.formatShutter()
+                                else ManualControlsState(shutterSpeedNs = liveShutterNs, exposureMode = ExposureMode.MANUAL).formatShutter(),
+                                isoLabel = if (controls.isIsoManual) controls.iso.toString() else liveIso.toString(),
+                                wbLabel = controls.formatWb(),
+                                selectedParam = selectedManualParam,
+                                accentColor = accent,
+                                onSelectParam = { p ->
+                                    selectedManualParam = p
+                                    hapticsEngine.toggleClick()
+                                    soundEngine.play(SoundEngine.SoundKey.DIAL_TICK, 0.55f)
+                                },
+                                modifier = Modifier
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f))
+                                        )
+                                    )
+                            )
+                        }
+                    } else if (!showFocusRing && hasCameraPermission) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Discreet 1-tap Gallery thumbnail inside viewfinder corner
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.Black.copy(alpha = 0.45f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.32f), RoundedCornerShape(10.dp))
+                                    .clickable { hapticsEngine.toggleClick(); onOpenGallery() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (lastThumb != null) {
+                                    Image(
+                                        bitmap = lastThumb!!.asImageBitmap(),
+                                        contentDescription = "Gallery",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.PhotoLibrary, "Gallery", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(16.dp))
+                                }
+                            }
+
+                            // Discreet 1-tap 3D Body Customizer button inside viewfinder corner
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.42f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                                    .clickable {
+                                        soundEngine.play(SoundEngine.SoundKey.MORPH_WHOOSH, 0.7f)
+                                        hapticsEngine.toggleClick()
+                                        onOpenCustomizer()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Palette, "Customize Body", tint = accent, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    }
+
+                    // Countdown digits
                     if (countdown > 0) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.align(Alignment.Center)) {
                             Text(countdown.toString(), fontSize = 86.sp, fontWeight = FontWeight.Black, color = accent)
-                            Text("TAP SHUTTER TO CANCEL", fontFamily = FontFamily.Monospace, fontSize = 9.sp, color = Color.White.copy(alpha = 0.85f))
+                            Text("Tap shutter to cancel", fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
                         }
                     }
 
@@ -857,420 +1067,58 @@ fun ViewfinderScreen(
                         )
                     }
 
-                    // Playful mini Polaroid slide-down review card after every shot!
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = reviewToastVisible && lastThumb != null,
-                        enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
-                        exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .shadow(10.dp, RoundedCornerShape(16.dp))
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xF6F8F5EE))
-                                .border(1.dp, Color.Black.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .rotate(-3f)
-                                    .size(width = 36.dp, height = 42.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(Color.White)
-                                    .border(0.6.dp, Color.Black.copy(alpha = 0.15f), RoundedCornerShape(3.dp))
-                                    .padding(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 6.dp)
-                            ) {
-                                Image(
-                                    bitmap = lastThumb!!.asImageBitmap(),
-                                    contentDescription = "Just snapped",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                            Column {
-                                Text("Snapped!", fontSize = 11.sp, fontWeight = FontWeight.Black, color = Color(0xFF17161B))
-                                Text(activeCamera.name, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF5E5A54))
-                            }
-                            IconButton(
-                                onClick = { lastSavedUri?.let { reviewToastVisible = false; onOpenPhotoLab(it) } },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(Icons.Rounded.AutoFixHigh, "Edit", tint = Color(0xFF17161B), modifier = Modifier.size(16.dp))
-                            }
-                            IconButton(
-                                onClick = {
-                                    lastSavedUri?.let { u ->
-                                        val i = Intent(Intent.ACTION_SEND).apply {
-                                            type = "image/jpeg"
-                                            putExtra(Intent.EXTRA_STREAM, u)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(Intent.createChooser(i, "Share Photo"))
-                                    }
-                                },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(Icons.Rounded.Share, "Share", tint = Color(0xFF17161B), modifier = Modifier.size(16.dp))
-                            }
-                            IconButton(
-                                onClick = {
-                                    lastSavedUri?.let { u ->
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) { mediaRepository.deleteMedia(u) }
-                                            reviewToastVisible = false
-                                            lastSavedUri = null
-                                            lastThumb = null
-                                            Toast.makeText(context, "Trashed", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(Icons.Rounded.DeleteOutline, "Trash", tint = Color(0xFFD93838), modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-
                     if (flashOverlayAlpha > 0f) {
                         Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = flashOverlayAlpha)))
                     }
                 }
-            }
 
-            Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(deckGap))
 
-            // === EXPANDABLE PRO / MANUAL DECK (hidden by default until user flips A → M!) ===
-            androidx.compose.animation.AnimatedVisibility(
-                visible = prefs.proModeEnabled,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                    modifier = Modifier.padding(bottom = 8.dp)
-                ) {
-                    OledLcdStrip(
-                        skin = skin,
-                        isoLabel = if (controls.isIsoManual) controls.iso.toString() else liveIso.toString(),
-                        shutterLabel = if (controls.isShutterManual) controls.formatShutter()
-                        else ManualControlsState(shutterSpeedNs = liveShutterNs, exposureMode = ExposureMode.MANUAL).formatShutter(),
-                        evLabel = controls.formatEv(),
-                        wbLabel = controls.formatWb(),
-                        focusLabel = controls.formatFocus(),
-                        modeShort = controls.exposureMode.label.take(4).uppercase(),
-                        cameraCode = activeCamera.code,
-                        isManual = controls.isManualMode,
-                        isIsoManual = controls.isIsoManual,
-                        isShutterManual = controls.isShutterManual,
-                        onIsoTap = {
-                            settings.updatePreferences { it.copy(shutterWheelAssignment = DialAssignment.ISO) }
-                            val stops = listOf(50, 100, 200, 400, 800, 1600, 3200)
-                            cameraController.updateControls { c ->
-                                val nextIdx = (stops.indexOfFirst { it >= c.iso }.coerceAtLeast(0) + 1) % stops.size
-                                c.copy(exposureMode = ExposureMode.ISO_PRIORITY, iso = stops[nextIdx])
-                            }
-                            soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.65f)
-                            hapticsEngine.toggleClick()
-                        },
-                        onShutterTap = {
-                            settings.updatePreferences { it.copy(shutterWheelAssignment = DialAssignment.SHUTTER) }
-                            soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.65f)
-                            hapticsEngine.toggleClick()
-                        },
-                        onEvTap = {
-                            settings.updatePreferences { it.copy(shutterWheelAssignment = DialAssignment.EV) }
-                            cameraController.updateControls { it.copy(evCompensation = 0f, aeAfLocked = false) }
-                            soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.65f)
-                            hapticsEngine.toggleClick()
-                        },
-                        onWbTap = {
-                            if (!controls.isWbAuto) cameraController.updateControls { it.copy(isWbAuto = true) }
-                            else settings.updatePreferences { it.copy(shutterWheelAssignment = DialAssignment.WHITE_BALANCE) }
-                            soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.65f)
-                            hapticsEngine.toggleClick()
-                        },
-                        onFocusTap = {
-                            showFocusRing = !showFocusRing
-                            soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.65f)
-                            hapticsEngine.toggleClick()
-                        }
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TactilePillButton(
-                            text = controls.exposureMode.shortLabel,
-                            active = controls.isManualMode,
-                            skin = skin,
-                            onClick = {
-                                val modes = ExposureMode.entries
-                                val next = modes[(modes.indexOf(controls.exposureMode) + 1) % modes.size]
-                                cameraController.updateControls { it.copy(exposureMode = next) }
-                                soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.7f)
-                                hapticsEngine.toggleClick()
-                            },
-                            height = 28.dp,
-                            modifier = Modifier.weight(0.65f)
-                        )
-                        TactilePillButton(
-                            text = if (prefs.selfTimer == SelfTimer.OFF) "TMR" else prefs.selfTimer.label,
-                            active = prefs.selfTimer != SelfTimer.OFF,
-                            skin = skin,
-                            onClick = {
-                                val vals = SelfTimer.entries
-                                val next = vals[(vals.indexOf(prefs.selfTimer) + 1) % vals.size]
-                                settings.updatePreferences { it.copy(selfTimer = next) }
-                                hapticsEngine.toggleClick()
-                            },
-                            height = 28.dp,
-                            modifier = Modifier.weight(0.85f)
-                        )
-                        TactilePillButton(
-                            text = prefs.aspectRatio.label,
-                            active = false,
-                            skin = skin,
-                            onClick = {
-                                val vals = AspectRatio.entries
-                                val next = vals[(vals.indexOf(prefs.aspectRatio) + 1) % vals.size]
-                                settings.updatePreferences { it.copy(aspectRatio = next) }
-                                hapticsEngine.toggleClick()
-                            },
-                            height = 28.dp,
-                            modifier = Modifier.weight(0.9f)
-                        )
-                        TactilePillButton(
-                            text = if (effectiveDateFmt != DateStampFormat.OFF) "DATE" else "NO DT",
-                            active = effectiveDateFmt != DateStampFormat.OFF,
-                            skin = skin,
-                            onClick = {
-                                val next = if (effectiveDateFmt == DateStampFormat.OFF) DateStampFormat.CLASSIC_YYMMDD else DateStampFormat.OFF
-                                settings.updatePreferences { it.copy(dateStampFormat = next, dateStampOverride = true) }
-                                hapticsEngine.toggleClick()
-                            },
-                            height = 28.dp,
-                            modifier = Modifier.weight(0.95f)
-                        )
-                        TactilePillButton(
-                            text = "MF",
-                            active = showFocusRing,
-                            skin = skin,
-                            onClick = {
-                                showFocusRing = !showFocusRing
-                                hapticsEngine.toggleClick()
-                            },
-                            height = 28.dp,
-                            modifier = Modifier.weight(0.65f)
-                        )
-                        TactilePillButton(
-                            text = if (controls.aeAfLocked) "LOCK" else "AE",
-                            active = controls.aeAfLocked,
-                            skin = skin,
-                            onClick = {
-                                cameraController.updateControls { it.copy(aeAfLocked = !it.aeAfLocked) }
-                                hapticsEngine.focusLock()
-                            },
-                            height = 28.dp,
-                            modifier = Modifier.weight(0.80f)
-                        )
-                    }
-
-                    // Photo-first creative shooting modes inside Pro Deck
-                    if (!activeCamera.isVideoCamera) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            listOf(CaptureMode.PHOTO, CaptureMode.DOUBLE_EXP, CaptureMode.HALF_FRAME).forEach { mode ->
-                                val active = captureMode == mode
-                                Text(
-                                    text = mode.label,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.sp,
-                                    fontWeight = if (active) FontWeight.Black else FontWeight.SemiBold,
-                                    color = if (active) accent else bodyInk.copy(alpha = 0.55f),
-                                    letterSpacing = 0.8.sp,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            if (!isRecording) {
-                                                captureMode = mode
-                                                if (mode != CaptureMode.DOUBLE_EXP && mode != CaptureMode.HALF_FRAME) {
-                                                    firstFrameBmp = null
-                                                }
-                                                soundEngine.play(SoundEngine.SoundKey.DIAL_TICK, 0.7f)
-                                                hapticsEngine.dialTick()
-                                            }
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // === HERO 3D CURVED FILM STYLE DRUM DIAL ===
-            StyleFilmDrumDial(
-                skin = skin,
-                cameras = orderedPhotoCameras,
-                activeCamera = activeCamera,
-                onStep = { step -> stepFilmStock(step) },
-                onOpenShelf = {
-                    if (!isRecording) {
-                        soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.72f)
-                        hapticsEngine.toggleClick()
-                        onOpenShelf()
-                    }
-                }
-            )
-
-            Spacer(Modifier.height(10.dp))
-
-            // === MAIN PHYSICAL HARDWARE DECK (sized for generous spacing even on 360dp phones) ===
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Big Physical A ↔ M Mechanical Flip Switch
-                MechanicalProSwitch(
-                    isProMode = prefs.proModeEnabled,
-                    skin = skin,
-                    onToggle = {
-                        val next = !prefs.proModeEnabled
-                        settings.updatePreferences { it.copy(proModeEnabled = next) }
-                        if (!next) {
-                            showFocusRing = false
-                            cameraController.updateControls {
-                                it.copy(
-                                    exposureMode = ExposureMode.AUTO,
-                                    isFocusManual = false,
-                                    isWbAuto = true,
-                                    aeAfLocked = false
-                                )
-                            }
-                            if (captureMode == CaptureMode.DOUBLE_EXP || captureMode == CaptureMode.HALF_FRAME) {
-                                firstFrameBmp = null
-                                captureMode = CaptureMode.PHOTO
-                            }
-                        }
-                        soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.85f, if (next) 1.08f else 0.92f)
-                        hapticsEngine.toggleClick()
-                    }
-                )
-
-                // Cute Slightly-Tilted Polaroid Print Gallery Button
-                PolaroidGalleryPuck(
-                    thumb = lastThumb,
-                    tiltX = tiltState.x,
-                    freshPulse = freshShotPulse,
-                    onClick = {
-                        hapticsEngine.toggleClick()
-                        onOpenGallery()
-                    }
-                )
-
-                // GIANT Coin-Sized 3D Domed Shutter Button + Knurled Collar
-                ShutterButtonWithWheel(
-                    skin = skin,
-                    isVideoMode = captureMode == CaptureMode.VIDEO,
-                    isRecording = isRecording,
-                    wheelValueLabel = "${prefs.shutterWheelAssignment.label} ${dialValueLabel(prefs.shutterWheelAssignment)}",
-                    showWheelLabel = prefs.proModeEnabled || controls.evCompensation != 0f,
-                    tiltX = tiltState.x,
-                    tiltY = tiltState.y,
-                    onShutterClick = { executeShutter() },
-                    onWheelStep = { step -> applyDialStep(prefs.shutterWheelAssignment, step) }
-                )
-
-                // Filters / Film Cameras Shelf Puck
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                // =========================================================================
+                // BOTTOM DECK (Exact 1:1 3-CONTROL silhouette matching screenshots 1287 & 1328!)
+                // [VERTICAL LENS TOGGLE]    [MASSIVE WHITE + SHUTTER COIN]    [AMBER VERTICAL DIAL]
+                // =========================================================================
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable {
-                            if (!isRecording) {
-                                soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.72f)
-                                hapticsEngine.toggleClick()
-                                onOpenShelf()
-                            }
-                        }
-                        .padding(vertical = 2.dp)
+                        .fillMaxWidth()
+                        .height(bottomDeckH),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
+                    // Left: Vertical recessed Lens Selector pill (1×, 0.5×, 2×, Front)
+                    VerticalLensToggle(
+                        currentLabel = currentLens?.label ?: "1×",
+                        isFront = currentLens?.isFront == true,
+                        skin = skin,
+                        tiltX = tiltState.x,
+                        tiltY = tiltState.y,
+                        onCycleLens = { step -> cyclePhysicalLens(step) },
                         modifier = Modifier
-                            .size(44.dp)
-                            .shadow(5.dp, RoundedCornerShape(14.dp))
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(topPlateColor.lighten(0.18f), topPlateColor, topPlateColor.darken(0.16f))
-                                )
-                            )
-                            .border(1.4.dp, Color(activeCamera.accentHex).copy(alpha = 0.8f), RoundedCornerShape(14.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        FilmCameraGlyph(
-                            style = activeCamera.bodyStyle,
-                            bodyColor = Color(activeCamera.bodyHex),
-                            accentColor = Color(activeCamera.accentHex),
-                            modifier = Modifier.size(width = 32.dp, height = 22.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        "FILTERS",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.Black,
-                        color = bodyInk.copy(alpha = 0.80f),
-                        letterSpacing = 0.4.sp,
-                        maxLines = 1
+                            .width(sideColW)
+                            .fillMaxHeight(0.92f)
                     )
-                }
 
-                // Quick Photo Lab Puck
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .clickable {
-                            hapticsEngine.toggleClick()
-                            onOpenPhotoLab(lastSavedUri)
-                        }
-                ) {
-                    HardwareRoundPuck(
+                    // Center: MASSIVE smooth ceramic/pearl 3D domed Shutter Coin with thin "+"
+                    NotBoringShutterCoin(
                         skin = skin,
-                        size = 40.dp,
-                        onClick = {
-                            hapticsEngine.toggleClick()
-                            onOpenPhotoLab(lastSavedUri)
-                        }
-                    ) {
-                        Icon(
-                            Icons.Rounded.AutoFixHigh,
-                            contentDescription = "Photo Lab",
-                            tint = accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        "LAB",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.Black,
-                        color = bodyInk.copy(alpha = 0.80f),
-                        letterSpacing = 0.4.sp,
-                        maxLines = 1
+                        diameter = shutterDiameter,
+                        isVideoMode = captureMode == CaptureMode.VIDEO,
+                        isRecording = isRecording,
+                        tiltX = tiltState.x,
+                        tiltY = tiltState.y,
+                        onShutterClick = { executeShutter() },
+                        onWheelStep = { step -> scrubShutterWheel(step) }
+                    )
+
+                    // Right: Glowing Amber vertical 3D ribbed cylinder Action Drum Dial
+                    VerticalRibbedDrumDial(
+                        dialColor = accent,
+                        tiltX = tiltState.x,
+                        tiltY = tiltState.y,
+                        onStep = { step -> scrubActionDial(step) },
+                        modifier = Modifier
+                            .width(sideColW)
+                            .fillMaxHeight(0.94f)
                     )
                 }
             }
@@ -1283,20 +1131,28 @@ fun ViewfinderScreen(
 }
 
 @Composable
-private fun StatusChip(text: String, color: Color) {
+private fun MiniBadge(text: String, color: Color) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color.Black.copy(alpha = 0.62f))
-            .border(0.9.dp, color.copy(alpha = 0.80f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 7.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black.copy(alpha = 0.58f))
+            .border(0.8.dp, color.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
-        Text(
-            text = text,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Black,
-            color = color
-        )
+        Text(text, fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Black, color = color)
+    }
+}
+
+@Composable
+private fun TinyGlassAction(text: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black.copy(alpha = 0.45f))
+            .border(0.8.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(text, fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
     }
 }

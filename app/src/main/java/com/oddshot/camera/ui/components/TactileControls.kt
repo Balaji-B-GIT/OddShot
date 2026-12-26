@@ -1,42 +1,47 @@
 package com.oddshot.camera.ui.components
 
-import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CameraFront
+import androidx.compose.material.icons.rounded.FlashAuto
+import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -45,7 +50,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oddshot.camera.model.CameraBodySkin
-import com.oddshot.camera.model.FilmCamera
+import com.oddshot.camera.model.FlashMode
 import com.oddshot.camera.model.SurfaceFinish
 import com.oddshot.camera.ui.theme.LcdLabelStyle
 import com.oddshot.camera.ui.theme.LcdValueStyle
@@ -53,6 +58,7 @@ import com.oddshot.camera.ui.theme.contrastInk
 import com.oddshot.camera.ui.theme.darken
 import com.oddshot.camera.ui.theme.isLightSurface
 import com.oddshot.camera.ui.theme.lighten
+import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -60,874 +66,844 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Full-screen physical 3D molded camera shell matching the active CameraBodySkin's exact
- * colors AND surface finish (MATTE / LEATHER / ANODIZED / GLOSS), complete with top-plate
- * bevel seam, machined corner screws, and dynamic accelerometer specular light sweep.
+ * Helper: compute rich saturated groove/edge color instead of muddy pure-black shadows.
+ * - Cool/purple dials shift grooves toward deep royal indigo (#190081).
+ * - Warm/amber/orange dials shift grooves toward saturated burnt orange (#E85200).
+ * - Other hues blend gracefully toward a darkened saturated tint of the dial itself.
+ */
+private fun drumGrooveColor(base: Color): Color {
+    val isCoolPurple = base.blue > base.green * 1.4f && base.blue > 0.45f
+    val isWarmAmber = base.red > 0.72f && base.green > 0.35f && base.blue < 0.35f
+    return when {
+        isCoolPurple -> lerp(base.darken(0.42f), Color(0xFF190081), 0.72f)
+        isWarmAmber -> lerp(base.darken(0.18f), Color(0xFFE85200), 0.72f)
+        else -> base.darken(0.42f)
+    }
+}
+
+private fun drumEdgeColor(base: Color): Color {
+    val isCoolPurple = base.blue > base.green * 1.4f && base.blue > 0.45f
+    val isWarmAmber = base.red > 0.72f && base.green > 0.35f && base.blue < 0.35f
+    return when {
+        isCoolPurple -> lerp(base.darken(0.55f), Color(0xFF120066), 0.70f)
+        isWarmAmber -> lerp(base.darken(0.24f), Color(0xFFD94800), 0.75f)
+        else -> base.darken(0.52f)
+    }
+}
+
+/**
+ * 1:1 (Not Boring) Camera seamless soft-touch molded 3D body shell.
+ * Clean, sculptural matte/leather/anodized/gloss surface with zero clutter,
+ * no harsh horizontal seams, and tilt-reactive ambient specular lighting.
  */
 @Composable
-fun CameraBodyChassis(
+fun NotBoringBodyShell(
     skin: CameraBodySkin,
     tiltX: Float,
     tiltY: Float,
-    topPlateHeightDp: Dp = 66.dp,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
     val bodyColor = Color(skin.bodyColor)
-    val topPlate = Color(skin.topPlateColor)
-    val gripColor = Color(skin.gripColor)
     val isLight = bodyColor.isLightSurface()
 
-    // Precompute deterministic subtle texture seeds once so Canvas redraws stay silky 60fps
     val leatherDots = remember {
         val rng = Random(42)
-        List(260) {
-            Triple(rng.nextFloat(), rng.nextFloat(), 0.7f + rng.nextFloat() * 1.1f)
-        }
+        List(220) { Triple(rng.nextFloat(), rng.nextFloat(), 0.65f + rng.nextFloat() * 0.9f) }
     }
-    val matteDots = remember {
-        val rng = Random(77)
-        List(180) {
-            Offset(rng.nextFloat(), rng.nextFloat())
-        }
-    }
-
-    val localDensity = LocalDensity.current
-    val statusBarTopPx = WindowInsets.statusBars.getTop(localDensity).toFloat()
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    0f to topPlate.lighten(0.14f),
-                    0.12f to topPlate,
-                    0.14f to bodyColor.lighten(0.05f),
-                    0.75f to bodyColor,
-                    1f to bodyColor.darken(0.24f)
+                    0f to bodyColor.lighten(if (isLight) 0.08f else 0.04f),
+                    0.5f to bodyColor,
+                    1f to bodyColor.darken(if (isLight) 0.08f else 0.14f)
                 )
             )
     ) {
-        // Physical finish texture, molded bevels, top plate seam, corner screws & tilt sheen
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val plateY = (statusBarTopPx + (topPlateHeightDp + 16.dp).toPx()).coerceIn(58.dp.toPx(), h * 0.24f)
 
-            // Machined top plate fascia base gradient (drawn BEFORE finish grain so top plate gets real texture!)
-            drawRect(
-                brush = Brush.verticalGradient(
-                    listOf(topPlate.lighten(0.16f), topPlate, topPlate.darken(0.10f))
-                ),
-                topLeft = Offset.Zero,
-                size = Size(w, plateY)
-            )
-
-            // Bottom subtle ergonomic grip fascia panel
-            val gripTop = h * 0.74f
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    listOf(gripColor.copy(alpha = 0.0f), gripColor.copy(alpha = 0.55f), gripColor.copy(alpha = 0.78f))
-                ),
-                topLeft = Offset(0f, gripTop),
-                size = Size(w, h - gripTop)
-            )
-
-            // Surface finish procedural craft across ENTIRE camera chassis
             when (skin.finish) {
                 SurfaceFinish.LEATHER -> {
-                    val dotColor = if (isLight) Color.Black.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.036f)
-                    val hiColor = if (isLight) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.18f)
+                    val cDark = if (isLight) Color.Black.copy(alpha = 0.036f) else Color.White.copy(alpha = 0.025f)
                     leatherDots.forEach { (fx, fy, rad) ->
-                        val cx = fx * w
-                        val cy = plateY + fy * (h - plateY)
-                        drawCircle(dotColor, radius = rad * density * 1.4f, center = Offset(cx, cy))
-                        drawCircle(hiColor, radius = rad * density * 0.9f, center = Offset(cx + 1.5f, cy + 1.5f))
-                    }
-                    // Classic stitched horizontal seam near bottom grip
-                    val stitchY = h - 18.dp.toPx()
-                    var sx = 24.dp.toPx()
-                    while (sx < w - 24.dp.toPx()) {
-                        drawLine(
-                            color = (if (isLight) Color.Black else Color.White).copy(alpha = 0.12f),
-                            start = Offset(sx, stitchY),
-                            end = Offset(sx + 6.dp.toPx(), stitchY),
-                            strokeWidth = 1.6f
-                        )
-                        sx += 11.dp.toPx()
+                        drawCircle(cDark, radius = rad * density * 1.15f, center = Offset(fx * w, fy * h))
                     }
                 }
                 SurfaceFinish.ANODIZED -> {
-                    // Whisper-fine horizontal brushed aluminum grain lines across top plate & body
-                    val lineCol = if (isLight) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.028f)
-                    val darkCol = Color.Black.copy(alpha = 0.032f)
+                    val lineCol = Color.White.copy(alpha = if (isLight) 0.055f else 0.018f)
                     var y = 0f
-                    var i = 0
                     while (y < h) {
-                        drawLine(if (i % 2 == 0) lineCol else darkCol, Offset(0f, y), Offset(w, y), strokeWidth = 1.1f)
-                        y += 3.5.dp.toPx()
-                        i++
+                        drawLine(lineCol, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
+                        y += 4.dp.toPx()
                     }
                 }
                 SurfaceFinish.GLOSS -> {
-                    val shift = tiltX * w * 0.18f
+                    val shift = tiltX * w * 0.16f
                     drawLine(
                         brush = Brush.linearGradient(
-                            listOf(Color.Transparent, Color.White.copy(alpha = 0.14f), Color.Transparent),
+                            listOf(Color.Transparent, Color.White.copy(alpha = 0.11f), Color.Transparent),
                             start = Offset(w * 0.1f + shift, 0f),
-                            end = Offset(w * 0.65f + shift, h * 0.85f)
+                            end = Offset(w * 0.7f + shift, h * 0.9f)
                         ),
                         start = Offset(w * 0.08f + shift, 0f),
-                        end = Offset(w * 0.68f + shift, h * 0.85f),
-                        strokeWidth = 42.dp.toPx()
-                    )
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.07f),
-                        start = Offset(w * 0.25f + shift, 0f),
-                        end = Offset(w * 0.82f + shift, h * 0.78f),
-                        strokeWidth = 10.dp.toPx()
+                        end = Offset(w * 0.72f + shift, h * 0.9f),
+                        strokeWidth = 48.dp.toPx()
                     )
                 }
-                SurfaceFinish.MATTE -> {
-                    val mCol = if (isLight) Color.Black.copy(alpha = 0.028f) else Color.White.copy(alpha = 0.024f)
-                    matteDots.forEach { p ->
-                        drawCircle(mCol, radius = 0.9.dp.toPx(), center = Offset(p.x * w, p.y * h))
-                    }
-                }
+                SurfaceFinish.MATTE -> Unit
             }
 
-            // Crisp physical bevel seam separating top plate & main body shell
-            drawLine(
-                color = Color.Black.copy(alpha = if (isLight) 0.20f else 0.55f),
-                start = Offset(0f, plateY),
-                end = Offset(w, plateY),
-                strokeWidth = 2.2.dp.toPx()
-            )
-            drawLine(
-                color = Color.White.copy(alpha = if (isLight) 0.55f else 0.18f),
-                start = Offset(0f, plateY + 1.8.dp.toPx()),
-                end = Offset(w, plateY + 1.8.dp.toPx()),
-                strokeWidth = 1.dp.toPx()
-            )
-
-            // Subtle outer chassis edge bevel frame
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = if (isLight) 0.55f else 0.22f),
-                        Color.Transparent,
-                        Color.Black.copy(alpha = 0.38f)
-                    )
-                ),
-                topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
-                size = Size(w - 2.dp.toPx(), h - 2.dp.toPx()),
-                cornerRadius = CornerRadius(12.dp.toPx()),
-                style = Stroke(width = 2.dp.toPx())
-            )
-
-            // Four tiny machined corner hardware screws
-            val screwR = 3.6.dp.toPx()
-            val screwPositions = listOf(
-                Offset(12.dp.toPx(), plateY + 14.dp.toPx()),
-                Offset(w - 12.dp.toPx(), plateY + 14.dp.toPx()),
-                Offset(12.dp.toPx(), h - 18.dp.toPx()),
-                Offset(w - 12.dp.toPx(), h - 18.dp.toPx())
-            )
-            val screwBase = if (isLight) Color(0xFF8C8880) else Color(0xFF56555E)
-            screwPositions.forEachIndexed { idx, c ->
-                drawCircle(Color.Black.copy(alpha = 0.32f), radius = screwR + 0.8f, center = c + Offset(0f, 0.8f))
-                drawCircle(
-                    brush = Brush.linearGradient(
-                        listOf(screwBase.lighten(0.35f), screwBase.darken(0.35f)),
-                        start = c - Offset(screwR, screwR),
-                        end = c + Offset(screwR, screwR)
-                    ),
-                    radius = screwR,
-                    center = c
-                )
-                val angle = (idx * 0.7f + 0.45f)
-                val dx = cos(angle) * screwR * 0.65f
-                val dy = sin(angle) * screwR * 0.65f
-                drawLine(
-                    color = Color.Black.copy(alpha = 0.55f),
-                    start = Offset(c.x - dx, c.y - dy),
-                    end = Offset(c.x + dx, c.y + dy),
-                    strokeWidth = 1.2.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
-            }
-
-            // Dynamic tilt specular light sweep gliding across the whole camera body
-            val specAlpha = when (skin.finish) {
-                SurfaceFinish.GLOSS -> 0.16f
-                SurfaceFinish.ANODIZED -> 0.12f
-                SurfaceFinish.MATTE -> 0.08f
-                SurfaceFinish.LEATHER -> 0.07f
-            }
+            // Soft SceneKit-style dynamic directional light sweep responding to phone tilt
+            val lx = w * (0.48f + tiltX * 0.34f)
+            val ly = h * (0.24f + tiltY * 0.24f)
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = specAlpha), Color.Transparent),
-                    center = Offset(w * (0.5f + tiltX * 0.38f), h * (0.28f + tiltY * 0.25f)),
-                    radius = maxOf(w, h) * 0.72f
+                    colors = listOf(Color.White.copy(alpha = if (isLight) 0.18f else 0.07f), Color.Transparent),
+                    center = Offset(lx, ly),
+                    radius = maxOf(w, h) * 0.68f
                 ),
-                radius = maxOf(w, h) * 0.72f,
-                center = Offset(w * (0.5f + tiltX * 0.38f), h * (0.28f + tiltY * 0.25f))
+                radius = maxOf(w, h) * 0.68f,
+                center = Offset(lx, ly)
             )
         }
-
         content()
     }
 }
 
 /**
- * Chunky raised anodized 3D push-button puck (used on top plate & bottom deck).
+ * 1:1 (Not Boring) Camera soft sculpted circular push-button (top-left Settings & Mode pucks).
  */
 @Composable
-fun HardwareRoundPuck(
+fun NotBoringRoundPuck(
     skin: CameraBodySkin,
+    size: Dp,
+    tiltX: Float = 0f,
+    tiltY: Float = 0f,
+    isHighlighted: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 42.dp,
-    highlightColor: Color? = null,
-    isActive: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.90f else 1f,
-        animationSpec = spring(dampingRatio = 0.45f, stiffness = 560f),
-        label = "puckScale"
+        targetValue = if (pressed) 0.89f else 1f,
+        animationSpec = spring(dampingRatio = 0.44f, stiffness = 560f),
+        label = "nbPuckScale"
     )
-    val plateColor = Color(skin.topPlateColor)
-    val base = when {
-        isActive && highlightColor != null -> highlightColor
-        isActive -> Color(skin.accentColor)
-        else -> if (plateColor.isLightSurface()) plateColor.lighten(0.14f) else plateColor.lighten(0.14f)
-    }
-    val topRim = if (base.isLightSurface()) Color.White.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.52f)
-    val botRim = if (base.isLightSurface()) Color.Black.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.45f)
+    val base = if (isHighlighted) Color(skin.accentColor) else Color(skin.topPlateColor)
+    val isLightBase = base.isLightSurface()
 
     Box(
         modifier = modifier
             .size(size)
             .scale(scale)
-            .shadow(elevation = if (pressed) 1.dp else 5.dp, shape = CircleShape)
-            .clip(CircleShape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(base.lighten(0.22f), base, base.darken(0.20f))
-                )
-            )
-            .border(
-                width = 1.2.dp,
-                brush = Brush.verticalGradient(listOf(topRim, botRim)),
-                shape = CircleShape
-            )
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
-        contentAlignment = Alignment.Center,
-        content = content
-    )
-}
-
-/**
- * Authentic Leica/Contax-inspired circular recessed analog 35mm frame counter window.
- */
-@Composable
-fun AnalogFrameCounter(
-    frameNumber: Int,
-    skin: CameraBodySkin,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val accent = Color(skin.accentColor)
-    val display = String.format("%02dA", frameNumber.coerceIn(1, 36))
-
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.Black.copy(alpha = 0.85f), Color(0xFF17161B))
-                )
-            )
-            .border(
-                width = 1.2.dp,
-                brush = Brush.verticalGradient(
-                    listOf(Color.Black.copy(alpha = 0.9f), Color.White.copy(alpha = 0.25f))
-                ),
-                shape = RoundedCornerShape(14.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(accent)
-        )
-        Text(
-            text = "ODDSHOT",
-            fontFamily = FontFamily.Monospace,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Black,
-            color = Color.White.copy(alpha = 0.86f),
-            letterSpacing = 1.2.sp,
-            maxLines = 1
-        )
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .height(10.dp)
-                .background(Color.White.copy(alpha = 0.18f))
-        )
-        Text(
-            text = display,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Black,
-            color = accent,
-            letterSpacing = 0.5.sp,
-            maxLines = 1
-        )
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val r = this.size.minDimension * 0.46f
+            val c = Offset(this.size.width * 0.5f, this.size.height * 0.5f)
+            // Soft dark recessed socket halo
+            drawCircle(
+                color = Color.Black.copy(alpha = if (isLightBase) 0.18f else 0.50f),
+                radius = r * 1.09f,
+                center = c + Offset(0f, 1.2.dp.toPx())
+            )
+            // Cast directional drop shadow shifting with tilt
+            val shOff = Offset(
+                x = (1.5f - tiltX * 4f).dp.toPx(),
+                y = (if (pressed) 1f else 4f - tiltY * 2.5f).dp.toPx()
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(Color.Black.copy(alpha = 0.50f), Color.Transparent),
+                    center = c + shOff,
+                    radius = r * 1.14f
+                ),
+                radius = r * 1.14f,
+                center = c + shOff
+            )
+            // Sculpted matte dome (size-relative highlight center for all DPIs)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(base.lighten(0.18f), base, base.darken(0.24f)),
+                    center = Offset(
+                        x = c.x - r * 0.26f + tiltX * r * 0.22f,
+                        y = c.y - r * 0.36f + tiltY * r * 0.18f
+                    ),
+                    radius = r * 1.55f
+                ),
+                radius = r,
+                center = c
+            )
+            // Soft top specular rim edge
+            drawCircle(
+                brush = Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = if (isLightBase) 0.72f else 0.26f),
+                        Color.Transparent,
+                        Color.Black.copy(alpha = 0.30f)
+                    )
+                ),
+                radius = r - 0.8.dp.toPx(),
+                center = c,
+                style = Stroke(width = 1.4.dp.toPx())
+            )
+        }
+        content()
     }
 }
 
 /**
- * Hero (Not Boring) Camera 3D curved horizontal Style Drum Dial!
- * Drag anywhere left/right to physically spin through Dazz Cam film stocks with
- * perspective neighbor previews, knurled drum ribs, color dot, and friendly vibe label.
- * Tap the center card to open the full Filters Shelf!
+ * 1:1 (Not Boring) Camera signature TOP-CENTER horizontal 3D cylindrical ribbed drum dial!
+ * Chunky ~10-rib barrel with rich indigo grooves wrapping around cylinder curvature.
+ * Swipe left/right to scrub through all 28 Dazz Cam film filters; tap to open the full Shelf!
  */
 @Composable
-fun StyleFilmDrumDial(
-    skin: CameraBodySkin,
-    cameras: List<FilmCamera>,
-    activeCamera: FilmCamera,
+fun HorizontalRibbedDrumDial(
+    dialColor: Color,
+    tiltX: Float,
+    tiltY: Float,
     onStep: (Int) -> Unit,
-    onOpenShelf: () -> Unit,
+    onTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val curOnStep by rememberUpdatedState(onStep)
-    val dialColor = Color(skin.dialColor)
-    val dialInk = dialColor.contrastInk()
-    var scrollPhase by remember { mutableFloatStateOf(0f) }
-    var dragAccum by remember { mutableFloatStateOf(0f) }
-    val stepThresholdPx = 56f
+    val curOnTap by rememberUpdatedState(onTap)
+    val density = LocalDensity.current
+    val stepThresholdPx = remember(density) { with(density) { 12.dp.toPx() } }
 
-    val idx = cameras.indexOfFirst { it.id == activeCamera.id }.coerceAtLeast(0)
-    val prevCam = if (cameras.size > 1) cameras[(idx - 1 + cameras.size) % cameras.size] else activeCamera
-    val nextCam = if (cameras.size > 1) cameras[(idx + 1) % cameras.size] else activeCamera
+    var phaseRad by remember { mutableFloatStateOf(0f) }
+    var dragAccumPx by remember { mutableFloatStateOf(0f) }
+    val animPhase by animateFloatAsState(
+        targetValue = phaseRad,
+        animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
+        label = "hDrumPhase"
+    )
+    var pressed by remember { mutableStateOf(false) }
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 500f),
+        label = "hDrumScale"
+    )
+
+    val grooveBase = remember(dialColor) { drumGrooveColor(dialColor) }
+    val edgeBase = remember(dialColor) { drumEdgeColor(dialColor) }
 
     Box(
         modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 58.dp)
-            .shadow(elevation = 6.dp, shape = RoundedCornerShape(18.dp))
-            .clip(RoundedCornerShape(18.dp))
-            .background(
-                Brush.horizontalGradient(
-                    listOf(
-                        dialColor.darken(0.45f),
-                        dialColor.darken(0.14f),
-                        dialColor.lighten(0.16f),
-                        dialColor.darken(0.14f),
-                        dialColor.darken(0.45f)
-                    )
-                )
-            )
-            .border(
-                width = 1.5.dp,
-                brush = Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.48f), Color.Black.copy(alpha = 0.55f))
-                ),
-                shape = RoundedCornerShape(18.dp)
-            )
+            .scale(pressScale)
             .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        pressed = true
+                        tryAwaitRelease()
+                        pressed = false
+                    },
+                    onTap = { curOnTap() }
+                )
+            }
+            .pointerInput(stepThresholdPx) {
                 detectHorizontalDragGestures(
-                    onHorizontalDrag = { _, dragAmount ->
-                        scrollPhase += dragAmount
-                        dragAccum += dragAmount
-                        val steps = (dragAccum / stepThresholdPx).toInt()
+                    onDragStart = { pressed = true; dragAccumPx = 0f },
+                    onDragEnd = { pressed = false; dragAccumPx = 0f },
+                    onDragCancel = { pressed = false; dragAccumPx = 0f },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        phaseRad += dragAmount * (0.018f / density.density.coerceAtLeast(1f) * 2.2f)
+                        dragAccumPx += dragAmount
+                        val steps = (dragAccumPx / stepThresholdPx).toInt()
                         if (steps != 0) {
-                            dragAccum -= steps * stepThresholdPx
+                            dragAccumPx -= steps * stepThresholdPx
                             curOnStep(-steps)
                         }
                     }
                 )
             }
     ) {
-        // Tactile ribbed cylinder knurling + top/bottom cylinder curvature sheen
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val spacing = 13.dp.toPx()
-            val offset = ((scrollPhase % spacing) + spacing) % spacing
-            var x = offset - spacing
-            while (x < size.width + spacing) {
-                val dist = kotlin.math.abs(x - size.width * 0.5f) / (size.width * 0.5f)
-                val alpha = (1f - dist * 0.55f).coerceIn(0.15f, 0.85f)
-                drawLine(
-                    color = Color.Black.copy(alpha = 0.24f * alpha),
-                    start = Offset(x, 3.dp.toPx()),
-                    end = Offset(x, size.height - 3.dp.toPx()),
-                    strokeWidth = 1.6.dp.toPx()
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val cornerR = 14.dp.toPx()
+
+            // Subtle recessed dark bezel pocket around drum cylinder
+            drawRoundRect(
+                color = Color.Black.copy(alpha = 0.52f),
+                topLeft = Offset(-3.dp.toPx(), 2.dp.toPx()),
+                size = Size(w + 6.dp.toPx(), h + 2.dp.toPx()),
+                cornerRadius = CornerRadius(cornerR + 3.dp.toPx())
+            )
+
+            // Soft ambient colored bounce glow onto dark shell around the dial
+            drawRoundRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(dialColor.copy(alpha = 0.34f), Color.Transparent),
+                    center = Offset(w * 0.5f, h * 0.5f),
+                    radius = maxOf(w, h) * 0.68f
+                ),
+                topLeft = Offset(-12.dp.toPx(), -6.dp.toPx()),
+                size = Size(w + 24.dp.toPx(), h + 14.dp.toPx()),
+                cornerRadius = CornerRadius(cornerR + 10.dp.toPx())
+            )
+
+            // Curved cylindrical silhouette base (arched gently across the top like real 3D cylinder!)
+            val clipPath = Path().apply {
+                moveTo(0f, h)
+                lineTo(0f, h * 0.14f)
+                quadraticTo(w * 0.5f, -h * 0.05f, w, h * 0.14f)
+                lineTo(w, h)
+                close()
+            }
+            val prevClip = drawContext.canvas
+            prevClip.save()
+            prevClip.clipPath(clipPath)
+
+            // Cylindrical horizontal base shading with saturated indigo/colored edge wrap
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    0f to edgeBase,
+                    0.15f to grooveBase,
+                    (0.46f + tiltX * 0.08f).coerceIn(0.28f, 0.68f) to dialColor.lighten(0.18f),
+                    0.85f to grooveBase,
+                    1f to edgeBase
+                ),
+                size = Size(w, h)
+            )
+
+            // Perspective-foreshortened chunky vertical ribs (10 ribs matching real 1287/1328!)
+            val ribCount = 10
+            val ribSpacing = (PI / ribCount).toFloat()
+            val normPhase = ((animPhase % ribSpacing) + ribSpacing) % ribSpacing
+            for (i in 0..ribCount) {
+                val theta = -PI.toFloat() * 0.5f + normPhase + i * ribSpacing
+                if (theta < -PI * 0.49 || theta > PI * 0.49) continue
+                val sinT = sin(theta)
+                val cosT = cos(theta).coerceAtLeast(0.08f)
+                val cx = w * 0.5f + sinT * w * 0.51f
+                val ribW = (w / ribCount) * 0.78f * cosT
+                val grooveAlpha = (0.76f - 0.18f * cosT).coerceIn(0.45f, 0.88f)
+
+                // Deep indigo/colored recessed channel groove
+                drawRect(
+                    color = grooveBase.copy(alpha = grooveAlpha),
+                    topLeft = Offset(cx - ribW * 0.64f, 0f),
+                    size = Size(ribW * 1.28f, h)
                 )
-                drawLine(
-                    color = Color.White.copy(alpha = 0.20f * alpha),
-                    start = Offset(x + 1.8.dp.toPx(), 4.dp.toPx()),
-                    end = Offset(x + 1.8.dp.toPx(), size.height - 4.dp.toPx()),
-                    strokeWidth = 1.dp.toPx()
+                // Sculpted convex raised ridge
+                val ridgeColor = dialColor.lighten((0.18f * cosT).coerceIn(0f, 0.24f))
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            grooveBase.lighten(0.10f),
+                            ridgeColor,
+                            ridgeColor.lighten(0.14f * cosT),
+                            grooveBase
+                        ),
+                        startX = cx - ribW * 0.44f,
+                        endX = cx + ribW * 0.44f
+                    ),
+                    topLeft = Offset(cx - ribW * 0.44f, h * 0.03f),
+                    size = Size(ribW * 0.88f, h * 0.94f),
+                    cornerRadius = CornerRadius(ribW * 0.36f)
                 )
-                x += spacing
             }
 
-            // Glossy horizontal cylindrical highlight along upper third
+            // Glossy crown highlight & soft colored underside contact shadow (tilt-reactive!)
             drawRect(
                 brush = Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = 0.22f),
-                    0.35f to Color.Transparent,
-                    0.75f to Color.Transparent,
-                    1f to Color.Black.copy(alpha = 0.28f)
-                )
+                    0f to Color.White.copy(alpha = (0.24f + tiltY * 0.08f).coerceIn(0.10f, 0.34f)),
+                    0.26f to Color.White.copy(alpha = 0.04f),
+                    0.74f to Color.Transparent,
+                    1f to edgeBase.copy(alpha = 0.58f)
+                ),
+                size = Size(w, h)
             )
-            // Center notch arrow pointer
-            val cx = size.width * 0.5f
-            drawRoundRect(
-                color = Color(activeCamera.accentHex),
-                topLeft = Offset(cx - 2.5.dp.toPx(), 0f),
-                size = Size(5.dp.toPx(), 7.dp.toPx()),
-                cornerRadius = CornerRadius(2.dp.toPx())
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            // Left peeking film neighbor
-            Column(
-                horizontalAlignment = Alignment.Start,
-                modifier = Modifier
-                    .weight(0.75f)
-                    .alpha(0.68f)
-                    .clickable { curOnStep(-1) }
-                    .padding(horizontal = 4.dp)
-            ) {
-                Text(
-                    text = "‹ ${prevCam.name}",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = dialInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = prevCam.code,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 8.sp,
-                    color = dialInk.copy(alpha = 0.7f),
-                    maxLines = 1
-                )
-            }
-
-            // Active centered 3D film window pill — tap to open full Shelf!
-            Row(
-                modifier = Modifier
-                    .weight(1.35f)
-                    .shadow(4.dp, RoundedCornerShape(13.dp))
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0xF015141A), Color(0xF80B0A0F))
-                        )
-                    )
-                    .border(
-                        width = 1.4.dp,
-                        color = Color(activeCamera.accentHex).copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(13.dp)
-                    )
-                    .clickable(onClick = onOpenShelf)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(Color(activeCamera.accentHex))
-                        .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape)
-                )
-                Spacer(Modifier.width(7.dp))
-                Column(horizontalAlignment = Alignment.Start) {
-                    Text(
-                        text = activeCamera.name,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Black,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (activeCamera.isVideoCamera) "VIDEO • SWIPE FOR PHOTO" else activeCamera.vibeLabel,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(activeCamera.accentHex),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // Right peeking film neighbor
-            Column(
-                horizontalAlignment = Alignment.End,
-                modifier = Modifier
-                    .weight(0.75f)
-                    .alpha(0.68f)
-                    .clickable { curOnStep(1) }
-                    .padding(horizontal = 4.dp)
-            ) {
-                Text(
-                    text = "${nextCam.name} ›",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = dialInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = nextCam.code,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 8.sp,
-                    color = dialInk.copy(alpha = 0.7f),
-                    maxLines = 1
-                )
-            }
+            prevClip.restore()
         }
     }
 }
 
 /**
- * Signature (Not Boring) Camera physical A ↔ M mechanical toggle lever switch!
- * Auto mode keeps shooting playful & clutter-free; flipping to M smoothly slides open Pro controls.
+ * 1:1 (Not Boring) Camera signature BOTTOM-RIGHT vertical 3D cylindrical ribbed drum dial!
+ * Glowing amber crown (#FFB200/#FEBA03) with saturated burnt-orange (#E85200) grooves & edges.
  */
 @Composable
-fun MechanicalProSwitch(
-    isProMode: Boolean,
+fun VerticalRibbedDrumDial(
+    dialColor: Color,
+    tiltX: Float,
+    tiltY: Float,
+    onStep: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val curOnStep by rememberUpdatedState(onStep)
+    val density = LocalDensity.current
+    val stepThresholdPx = remember(density) { with(density) { 10.dp.toPx() } }
+
+    var phaseRad by remember { mutableFloatStateOf(0f) }
+    var dragAccumPx by remember { mutableFloatStateOf(0f) }
+    val animPhase by animateFloatAsState(
+        targetValue = phaseRad,
+        animationSpec = spring(dampingRatio = 0.56f, stiffness = 420f),
+        label = "vDrumPhase"
+    )
+    var pressed by remember { mutableStateOf(false) }
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 500f),
+        label = "vDrumScale"
+    )
+
+    val grooveBase = remember(dialColor) { drumGrooveColor(dialColor) }
+    val edgeBase = remember(dialColor) { drumEdgeColor(dialColor) }
+
+    Box(
+        modifier = modifier
+            .scale(pressScale)
+            .pointerInput(stepThresholdPx) {
+                detectVerticalDragGestures(
+                    onDragStart = { pressed = true; dragAccumPx = 0f },
+                    onDragEnd = { pressed = false; dragAccumPx = 0f },
+                    onDragCancel = { pressed = false; dragAccumPx = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        phaseRad += dragAmount * (0.022f / density.density.coerceAtLeast(1f) * 2.2f)
+                        dragAccumPx += dragAmount
+                        val steps = (dragAccumPx / stepThresholdPx).toInt()
+                        if (steps != 0) {
+                            dragAccumPx -= steps * stepThresholdPx
+                            curOnStep(-steps)
+                        }
+                    }
+                )
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val cr = 12.dp.toPx()
+
+            // Warm amber ambient bounce glow on surrounding matte shell (exact 1287/1328!)
+            drawRoundRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(dialColor.copy(alpha = 0.42f), Color.Transparent),
+                    center = Offset(w * 0.5f, h * 0.5f),
+                    radius = maxOf(w, h) * 0.76f
+                ),
+                topLeft = Offset(-14.dp.toPx(), -10.dp.toPx()),
+                size = Size(w + 28.dp.toPx(), h + 20.dp.toPx()),
+                cornerRadius = CornerRadius(cr + 12.dp.toPx())
+            )
+
+            // Recessed shadow slot
+            drawRoundRect(
+                color = Color.Black.copy(alpha = 0.54f),
+                topLeft = Offset(-2.dp.toPx(), 1.dp.toPx()),
+                size = Size(w + 4.dp.toPx(), h + 3.dp.toPx()),
+                cornerRadius = CornerRadius(cr + 2.dp.toPx())
+            )
+
+            val clipPath = Path().apply {
+                addRoundRect(
+                    RoundRect(
+                        left = 0f, top = 0f, right = w, bottom = h,
+                        cornerRadius = CornerRadius(cr, cr)
+                    )
+                )
+            }
+            val cv = drawContext.canvas
+            cv.save()
+            cv.clipPath(clipPath)
+
+            // Cylindrical vertical wraparound shading with rich burnt-orange ends
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to edgeBase,
+                    0.18f to grooveBase,
+                    (0.45f + tiltY * 0.08f).coerceIn(0.28f, 0.65f) to dialColor.lighten(0.22f),
+                    0.82f to grooveBase,
+                    1f to edgeBase
+                ),
+                size = Size(w, h)
+            )
+
+            // Perspective-foreshortened sculpted horizontal ribs wrapping top-to-bottom!
+            val ribCount = 10
+            val ribSpacing = (PI / ribCount).toFloat()
+            val normPhase = ((animPhase % ribSpacing) + ribSpacing) % ribSpacing
+            for (i in 0..ribCount) {
+                val theta = -PI.toFloat() * 0.5f + normPhase + i * ribSpacing
+                if (theta < -PI * 0.49 || theta > PI * 0.49) continue
+                val sinT = sin(theta)
+                val cosT = cos(theta).coerceAtLeast(0.08f)
+                val cy = h * 0.5f + sinT * h * 0.51f
+                val ribH = (h / ribCount) * 0.78f * cosT
+
+                // Saturated burnt-orange / colored shadowed groove (never muddy black!)
+                drawRect(
+                    color = grooveBase.copy(alpha = (0.70f - 0.16f * cosT).coerceIn(0.42f, 0.80f)),
+                    topLeft = Offset(0f, cy - ribH * 0.62f),
+                    size = Size(w, ribH * 1.24f)
+                )
+                // Raised glossy horizontal ridge
+                val ridge = dialColor.lighten((0.24f * cosT).coerceIn(0f, 0.28f))
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            grooveBase.lighten(0.18f),
+                            ridge.lighten(0.10f * cosT),
+                            ridge,
+                            grooveBase
+                        ),
+                        startY = cy - ribH * 0.44f,
+                        endY = cy + ribH * 0.44f
+                    ),
+                    topLeft = Offset(w * 0.04f, cy - ribH * 0.44f),
+                    size = Size(w * 0.92f, ribH * 0.88f),
+                    cornerRadius = CornerRadius(ribH * 0.36f)
+                )
+            }
+
+            // Left/right bevel sheen matching tilt (saturated edge wrap instead of black!)
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    0f to Color.White.copy(alpha = (0.28f - tiltX * 0.08f).coerceIn(0.14f, 0.38f)),
+                    0.32f to Color.Transparent,
+                    0.74f to Color.Transparent,
+                    1f to edgeBase.copy(alpha = 0.62f)
+                ),
+                size = Size(w, h)
+            )
+            cv.restore()
+        }
+    }
+}
+
+/**
+ * 1:1 (Not Boring) Camera TOP-RIGHT tall vertical physical Flash Toggle Switch!
+ * Exact match to 1287 (OFF: dark cavity, knob UP) & 1328 (ON: glowing red-orange, ⚡ icon, knob DOWN).
+ * Uses rememberUpdatedState + dp thresholds + capped knob height so icon never clips on 16:9 phones!
+ */
+@Composable
+fun VerticalFlashToggle(
+    flashMode: FlashMode,
     skin: CameraBodySkin,
+    tiltX: Float,
+    tiltY: Float,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val accent = Color(skin.accentColor)
-    val trackColor by animateColorAsState(
-        targetValue = if (isProMode) accent.darken(0.28f) else Color(0xFF141318),
-        label = "proTrack"
-    )
-    val thumbOffset by animateDpAsState(
-        targetValue = if (isProMode) 24.dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.48f, stiffness = 460f),
-        label = "proThumb"
-    )
-    val labelInk = Color(skin.bodyColor).contrastInk()
+    val curOnToggle by rememberUpdatedState(onToggle)
+    val curIsActive by rememberUpdatedState(flashMode != FlashMode.OFF)
+    val isActive = flashMode != FlashMode.OFF
+    val density = LocalDensity.current
+    val dragThresholdPx = remember(density) { with(density) { 12.dp.toPx() } }
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
+    val targetGlow = when (flashMode) {
+        FlashMode.OFF -> Color(0xFF0A0A0D)
+        FlashMode.AUTO -> Color(0xFFFF9F0A)
+        FlashMode.ON -> Color(0xFFFF3D0B)
+        FlashMode.TORCH -> Color(0xFFFFD026)
+    }
+    val glowColor by animateColorAsState(targetValue = targetGlow, label = "flashGlow")
+    val knobPos by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.46f, stiffness = 420f),
+        label = "flashKnob"
+    )
+    val knobColor = Color(skin.topPlateColor)
+
+    BoxWithConstraints(
         modifier = modifier
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onToggle
-            )
+            .pointerInput(Unit) {
+                detectTapGestures { curOnToggle() }
+            }
+            .pointerInput(dragThresholdPx) {
+                var accum = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { accum = 0f },
+                    onDragEnd = { accum = 0f },
+                    onDragCancel = { accum = 0f },
+                    onVerticalDrag = { change, drag ->
+                        change.consume()
+                        accum += drag
+                        if (accum > dragThresholdPx && !curIsActive) {
+                            accum = 0f
+                            curOnToggle()
+                        } else if (accum < -dragThresholdPx && curIsActive) {
+                            accum = 0f
+                            curOnToggle()
+                        }
+                    }
+                )
+            }
     ) {
+        val w = maxWidth
+        val h = maxHeight
+        val pad = 3.dp
+        // Cap knob height to 44% so the exposed cavity ALWAYS cleanly frames the lightning icon on 16:9 phones!
+        val knobSize = (w - pad * 2).coerceAtMost(h * 0.44f)
+        val travelY = (h - knobSize - pad * 2).coerceAtLeast(0.dp)
+        val knobOffsetY = pad + travelY * knobPos
+        val upperCavityH = (h - knobSize - pad).coerceAtLeast(0.dp)
+
+        // Deep stadium recessed track well
         Box(
             modifier = Modifier
-                .width(58.dp)
-                .height(34.dp)
-                .shadow(4.dp, RoundedCornerShape(17.dp))
-                .clip(RoundedCornerShape(17.dp))
+                .fillMaxSize()
+                .clip(RoundedCornerShape(50))
                 .background(
                     Brush.verticalGradient(
-                        listOf(trackColor.darken(0.35f), trackColor, trackColor.lighten(0.10f))
+                        if (isActive) listOf(glowColor.lighten(0.08f), glowColor, glowColor.darken(0.18f))
+                        else listOf(Color(0xFF060608), Color(0xFF0E0E12), Color(0xFF17171C))
                     )
                 )
                 .border(
                     width = 1.4.dp,
                     brush = Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.8f), Color.White.copy(alpha = 0.25f))
-                    ),
-                    shape = RoundedCornerShape(17.dp)
-                )
-                .padding(3.dp)
-        ) {
-            // Engraved A and M indicators inside recessed groove
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "A",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color.White.copy(alpha = if (!isProMode) 0.1f else 0.7f)
-                )
-                Text(
-                    text = "M",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color.White.copy(alpha = if (isProMode) 0.1f else 0.6f)
-                )
-            }
-
-            // Sliding domed anodized lever cap
-            val capColor = if (isProMode) accent else Color(skin.topPlateColor).lighten(0.28f)
-            Box(
-                modifier = Modifier
-                    .offset(x = thumbOffset)
-                    .size(28.dp)
-                    .shadow(4.dp, CircleShape)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(capColor.lighten(0.35f), capColor, capColor.darken(0.24f)),
-                            center = Offset(22f, 16f),
-                            radius = 52f
+                        listOf(
+                            Color.Black.copy(alpha = if (isActive) 0.22f else 0.72f),
+                            Color.White.copy(alpha = if (isActive) 0.30f else 0.12f)
                         )
-                    )
-                    .border(
-                        width = 1.2.dp,
-                        color = Color.White.copy(alpha = 0.60f),
-                        shape = CircleShape
                     ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (isProMode) "M" else "A",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black,
-                    color = capColor.contrastInk()
+                    shape = RoundedCornerShape(50)
                 )
+        ) {
+            if (isActive) {
+                val icon = when (flashMode) {
+                    FlashMode.AUTO -> Icons.Rounded.FlashAuto
+                    FlashMode.TORCH -> Icons.Rounded.FlashlightOn
+                    else -> Icons.Rounded.Bolt
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(upperCavityH),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = "Flash ${flashMode.label}",
+                        tint = Color.White,
+                        modifier = Modifier.size((upperCavityH * 0.56f).coerceIn(18.dp, 28.dp))
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = if (isProMode) "PRO ON" else "AUTO",
-            fontFamily = FontFamily.Monospace,
-            fontSize = 8.sp,
-            fontWeight = FontWeight.Black,
-            color = if (isProMode) accent else labelInk.copy(alpha = 0.78f),
-            letterSpacing = 0.5.sp,
-            maxLines = 1
-        )
+
+        // Raised matte 3D round sliding knob with size-relative radial gradient
+        Canvas(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .offset(y = knobOffsetY)
+                .size(knobSize)
+                .shadow(elevation = 6.dp, shape = CircleShape)
+        ) {
+            val r = size.minDimension * 0.5f
+            val c = Offset(size.width * 0.5f, size.height * 0.5f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(knobColor.lighten(0.22f), knobColor, knobColor.darken(0.26f)),
+                    center = Offset(
+                        x = size.width * 0.34f + tiltX * r * 0.28f,
+                        y = size.height * 0.24f + tiltY * r * 0.24f
+                    ),
+                    radius = size.minDimension * 0.95f
+                ),
+                radius = r,
+                center = c
+            )
+            drawCircle(
+                brush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.28f), Color.Black.copy(alpha = 0.45f))
+                ),
+                radius = r - 0.6.dp.toPx(),
+                center = c,
+                style = Stroke(width = 1.2.dp.toPx())
+            )
+        }
     }
 }
 
 /**
- * Playful slightly-tilted physical Polaroid instant print preview card for the Gallery button.
+ * 1:1 (Not Boring) Camera BOTTOM-LEFT tall vertical Lens Selector Toggle Pill!
+ * Exact match to 1287 (5× DOWN, dot above) & 1328 (1× UP, dot below).
+ * Shows dot ONLY in the exposed cavity away from the active knob; size-relative shading & dp thresholds.
  */
 @Composable
-fun PolaroidGalleryPuck(
-    thumb: Bitmap?,
+fun VerticalLensToggle(
+    currentLabel: String,
+    isFront: Boolean,
+    skin: CameraBodySkin,
     tiltX: Float,
-    freshPulse: Int,
-    onClick: () -> Unit,
+    tiltY: Float,
+    onCycleLens: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var bounce by remember { mutableStateOf(false) }
-    LaunchedEffect(freshPulse) {
-        if (freshPulse > 0) {
-            bounce = true
-            kotlinx.coroutines.delay(220)
-            bounce = false
-        }
-    }
-    val scale by animateFloatAsState(
-        targetValue = if (bounce) 1.12f else 1f,
-        animationSpec = spring(dampingRatio = 0.42f, stiffness = 420f),
-        label = "polaroidBounce"
-    )
-    val rot = -4.0f + tiltX * 3.5f
+    val curOnCycle by rememberUpdatedState(onCycleLens)
+    val density = LocalDensity.current
+    val dragThresholdPx = remember(density) { with(density) { 12.dp.toPx() } }
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
+    // Match 1287/1328 ordering: 1× / Front at TOP (0f), 0.5× in MIDDLE (0.5f) or telephoto/5× at BOTTOM (1f)
+    val isUltraWide = !isFront && currentLabel.startsWith("0.5")
+    val isOneX = !isFront && currentLabel.startsWith("1")
+    val targetPos = when {
+        isFront -> 0f
+        isOneX -> 0f
+        isUltraWide -> 0.52f
+        else -> 1f
+    }
+    val knobPos by animateFloatAsState(
+        targetValue = targetPos,
+        animationSpec = spring(dampingRatio = 0.48f, stiffness = 420f),
+        label = "lensKnob"
+    )
+    val knobColor = Color(skin.topPlateColor)
+    val knobInk = knobColor.contrastInk()
+    val fontScale = density.fontScale.coerceAtLeast(1f)
+    val labelSp = (13f / fontScale.coerceAtMost(1.35f)).coerceIn(9.5f, 13f).sp
+
+    BoxWithConstraints(
         modifier = modifier
-            .scale(scale)
-            .rotate(rot)
-            .width(42.dp)
-            .height(48.dp)
-            .shadow(6.dp, RoundedCornerShape(6.dp))
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xFFF7F4EC))
-            .border(0.8.dp, Color.Black.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-            .padding(start = 3.dp, end = 3.dp, top = 3.dp, bottom = 8.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { curOnCycle(1) }
+            }
+            .pointerInput(dragThresholdPx) {
+                var accum = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { accum = 0f },
+                    onDragEnd = { accum = 0f },
+                    onDragCancel = { accum = 0f },
+                    onVerticalDrag = { change, drag ->
+                        change.consume()
+                        accum += drag
+                        if (accum > dragThresholdPx) { accum = 0f; curOnCycle(-1) }
+                        else if (accum < -dragThresholdPx) { accum = 0f; curOnCycle(1) }
+                    }
+                )
+            }
     ) {
+        val w = maxWidth
+        val h = maxHeight
+        val pad = 3.dp
+        val knobSize = (w - pad * 2).coerceAtMost(h * 0.46f)
+        val travelY = (h - knobSize - pad * 2).coerceAtLeast(0.dp)
+        val knobOffsetY = pad + travelY * knobPos
+
+        // Deep stadium recessed track well with single exposed opposite dot (exact 1287/1328!)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(RoundedCornerShape(2.dp))
-                .background(Color(0xFF1A1920)),
-            contentAlignment = Alignment.Center
+                .clip(RoundedCornerShape(50))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF060608), Color(0xFF0F0F13), Color(0xFF17171C))
+                    )
+                )
+                .border(
+                    width = 1.4.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.78f), Color.White.copy(alpha = 0.14f))
+                    ),
+                    shape = RoundedCornerShape(50)
+                )
         ) {
-            if (thumb != null) {
-                Image(
-                    bitmap = thumb.asImageBitmap(),
-                    contentDescription = "Gallery",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(
-                    Icons.Rounded.PhotoLibrary,
-                    contentDescription = "Gallery",
-                    tint = Color.White.copy(alpha = 0.72f),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-    }
-}
-
-/**
- * Recessed dark OLED LCD telemetry strip (shown cleanly when the user flips A → M Pro mode).
- */
-@Composable
-fun OledLcdStrip(
-    skin: CameraBodySkin,
-    isoLabel: String,
-    shutterLabel: String,
-    evLabel: String,
-    wbLabel: String,
-    focusLabel: String,
-    modeShort: String,
-    cameraCode: String,
-    isManual: Boolean,
-    isIsoManual: Boolean = isManual,
-    isShutterManual: Boolean = isManual,
-    onIsoTap: () -> Unit,
-    onShutterTap: () -> Unit,
-    onEvTap: () -> Unit,
-    onWbTap: () -> Unit,
-    onFocusTap: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val bg = Color(skin.lcdBgColor)
-    val ink = Color(skin.lcdTextColor)
-    val accent = Color(skin.accentColor)
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(bg.darken(0.35f), bg, bg.lighten(0.06f))
-                )
-            )
-            .border(
-                width = 1.2.dp,
-                brush = Brush.verticalGradient(
-                    listOf(Color.Black.copy(alpha = 0.85f), Color.White.copy(alpha = 0.14f))
-                ),
-                shape = RoundedCornerShape(12.dp)
-            )
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        LcdCell("ISO", isoLabel, ink, isIsoManual, onIsoTap, Modifier.weight(1f))
-        LcdDivider(ink)
-        LcdCell("SS", shutterLabel, ink, isShutterManual, onShutterTap, Modifier.weight(1.05f))
-        LcdDivider(ink)
-        LcdCell("EV", evLabel, if (evLabel != "0.0") accent else ink, false, onEvTap, Modifier.weight(0.85f))
-        LcdDivider(ink)
-        LcdCell("WB", wbLabel, ink, !wbLabel.equals("AWB", true), onWbTap, Modifier.weight(1.05f))
-        LcdDivider(ink)
-        LcdCell("FOC", focusLabel, if (focusLabel != "AF") accent else ink, false, onFocusTap, Modifier.weight(0.85f))
-        LcdDivider(ink)
-        Column(
-            modifier = Modifier.weight(1.05f),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = modeShort,
-                style = LcdLabelStyle,
-                color = if (isManual) accent else ink.copy(alpha = 0.58f),
-                maxLines = 1
-            )
-            Text(
-                text = cameraCode.take(6),
-                style = LcdValueStyle.copy(fontSize = 10.sp),
-                color = accent,
-                maxLines = 1,
-                overflow = TextOverflow.Clip
-            )
-        }
-    }
-}
-
-@Composable
-private fun LcdCell(
-    label: String,
-    value: String,
-    color: Color,
-    highlightDot: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 1.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = LcdLabelStyle, color = color.copy(alpha = 0.55f), maxLines = 1)
-            if (highlightDot) {
+            if (targetPos > 0.35f) {
+                // Knob is down/mid -> show exposed dot centered in upper cavity
                 Box(
                     modifier = Modifier
-                        .size(4.dp)
+                        .align(Alignment.TopCenter)
+                        .padding(top = (h * 0.16f).coerceIn(12.dp, 22.dp))
+                        .size(4.5.dp)
                         .clip(CircleShape)
-                        .background(color)
+                        .background(Color.White.copy(alpha = 0.65f))
+                )
+            }
+            if (targetPos < 0.65f) {
+                // Knob is up/mid -> show exposed dot centered in lower cavity
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = (h * 0.16f).coerceIn(12.dp, 22.dp))
+                        .size(4.5.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.65f))
                 )
             }
         }
-        Text(value, style = LcdValueStyle, color = color, maxLines = 1, overflow = TextOverflow.Clip)
+
+        // Raised matte 3D round lens knob with size-relative radial highlight + bold crisp zoom label
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .offset(y = knobOffsetY)
+                .size(knobSize)
+                .shadow(elevation = 6.dp, shape = CircleShape)
+                .clip(CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val r = size.minDimension * 0.5f
+                val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(knobColor.lighten(0.24f), knobColor, knobColor.darken(0.28f)),
+                        center = Offset(
+                            x = size.width * 0.34f + tiltX * r * 0.28f,
+                            y = size.height * 0.24f + tiltY * r * 0.24f
+                        ),
+                        radius = size.minDimension * 0.95f
+                    ),
+                    radius = r,
+                    center = c
+                )
+                drawCircle(
+                    brush = Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.30f), Color.Black.copy(alpha = 0.45f))
+                    ),
+                    radius = r - 0.6.dp.toPx(),
+                    center = c,
+                    style = Stroke(width = 1.2.dp.toPx())
+                )
+            }
+            if (isFront) {
+                Icon(
+                    imageVector = Icons.Rounded.CameraFront,
+                    contentDescription = "Front Camera",
+                    tint = knobInk,
+                    modifier = Modifier.size((knobSize * 0.42f).coerceIn(16.dp, 22.dp))
+                )
+            } else {
+                Text(
+                    text = currentLabel,
+                    fontSize = labelSp,
+                    fontWeight = FontWeight.Black,
+                    color = knobInk,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }
 
-@Composable
-private fun LcdDivider(ink: Color) {
-    Box(
-        modifier = Modifier
-            .width(1.dp)
-            .height(20.dp)
-            .background(ink.copy(alpha = 0.14f))
-    )
-}
-
 /**
- * Giant coin-sized 3D domed shutter plunger surrounded by a rotatable knurled Shutter/EV Wheel.
+ * 1:1 (Not Boring) Camera iconic massive smooth ceramic/pearl domed SHUTTER COIN button
+ * with soft silver-gray centered `+` crosshair (exact match to 1287 & 1328!).
+ * Uses a single unified awaitEachGesture so center taps NEVER drop to jitter and outer-ring
+ * drags spin smoothly without angle jumps!
  */
 @Composable
-fun ShutterButtonWithWheel(
+fun NotBoringShutterCoin(
     skin: CameraBodySkin,
+    diameter: Dp,
     isVideoMode: Boolean,
     isRecording: Boolean,
-    wheelValueLabel: String,
-    showWheelLabel: Boolean,
     tiltX: Float,
     tiltY: Float,
     onShutterClick: () -> Unit,
@@ -935,200 +911,305 @@ fun ShutterButtonWithWheel(
     modifier: Modifier = Modifier
 ) {
     val curWheelStep by rememberUpdatedState(onWheelStep)
-    val density = LocalDensity.current
-    val plungerSize = 70.dp
-    val plungerPx = with(density) { plungerSize.toPx() }
+    val curShutter by rememberUpdatedState(onShutterClick)
+    val base = if (isVideoMode) Color(0xFFFF3226) else Color(skin.shutterColor)
+    val ink = if (isVideoMode) Color.White else base.contrastInk().copy(alpha = 0.40f)
+    val isLight = base.isLightSurface()
 
-    val shutterColor = if (isVideoMode) Color(0xFFFF3B30) else Color(skin.shutterColor)
-    val ringColor = Color(skin.lensRingColor)
-    val accentColor = Color(skin.accentColor)
-
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val buttonScale by animateFloatAsState(
-        targetValue = if (pressed) 0.89f else 1f,
-        animationSpec = spring(dampingRatio = 0.42f, stiffness = 560f),
-        label = "shutterScale"
+    var pressed by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.91f else 1f,
+        animationSpec = spring(dampingRatio = 0.40f, stiffness = 560f),
+        label = "coinScale"
     )
-    var wheelAngle by remember { mutableFloatStateOf(0f) }
-    var lastAngle by remember { mutableFloatStateOf(0f) }
-    var angleAccum by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    val slopPx = remember(density) { with(density) { 8.dp.toPx() } }
 
     Box(
-        modifier = modifier.size(102.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = { start ->
-                            val cx = size.width * 0.5f
-                            val cy = size.height * 0.5f
-                            lastAngle = Math.toDegrees(atan2((start.y - cy).toDouble(), (start.x - cx).toDouble())).toFloat()
-                        },
-                        onDrag = { change, _ ->
-                            val cx = size.width * 0.5f
-                            val cy = size.height * 0.5f
-                            val a = Math.toDegrees(atan2((change.position.y - cy).toDouble(), (change.position.x - cx).toDouble())).toFloat()
-                            var delta = a - lastAngle
-                            if (delta > 180f) delta -= 360f
-                            if (delta < -180f) delta += 360f
-                            lastAngle = a
-                            wheelAngle += delta
-                            angleAccum += delta
-                            val stepDeg = 18f
-                            val steps = (angleAccum / stepDeg).toInt()
-                            if (steps != 0) {
-                                angleAccum -= steps * stepDeg
-                                curWheelStep(steps)
+        modifier = modifier
+            .size(diameter)
+            .scale(scale)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val cx = size.width * 0.5f
+                    val cy = size.height * 0.5f
+                    val downDx = down.position.x - cx
+                    val downDy = down.position.y - cy
+                    val isOuterRing = (downDx * downDx + downDy * downDy) > (cx * 0.55f) * (cx * 0.55f)
+
+                    var lastAngle = Math.toDegrees(atan2(downDy.toDouble(), downDx.toDouble())).toFloat()
+                    var angleAccum = 0f
+                    var totalMoveSq = 0f
+                    var prevPos = down.position
+                    var dragged = false
+
+                    pressed = true
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (!dragged) {
+                                    curShutter()
+                                }
+                                change.consume()
+                                break
+                            }
+                            if (change.positionChanged()) {
+                                val stepDx = change.position.x - prevPos.x
+                                val stepDy = change.position.y - prevPos.y
+                                prevPos = change.position
+                                totalMoveSq += stepDx * stepDx + stepDy * stepDy
+
+                                val dx = change.position.x - cx
+                                val dy = change.position.y - cy
+                                val curAngle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+
+                                if (isOuterRing && totalMoveSq > slopPx * slopPx) {
+                                    dragged = true
+                                    var delta = curAngle - lastAngle
+                                    if (delta > 180f) delta -= 360f
+                                    if (delta < -180f) delta += 360f
+                                    angleAccum += delta
+                                    val stepDeg = 18f
+                                    val steps = (angleAccum / stepDeg).toInt()
+                                    if (steps != 0) {
+                                        angleAccum -= steps * stepDeg
+                                        curWheelStep(steps)
+                                    }
+                                    change.consume()
+                                }
+                                lastAngle = curAngle
                             }
                         }
-                    )
+                    } finally {
+                        pressed = false
+                        angleAccum = 0f
+                    }
                 }
-        ) {
-            val r = size.minDimension * 0.485f
-            val center = Offset(size.width * 0.5f, size.height * 0.5f)
-            // Cast collar shadow
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val r = size.minDimension * 0.46f
+            val c = Offset(size.width * 0.5f, size.height * 0.5f)
+            val dPx = size.minDimension
+
+            // Deep recessed seat shadow under shutter coin
             drawCircle(
-                color = Color.Black.copy(alpha = 0.52f),
-                radius = r + 3.5f,
-                center = center + Offset(0f, 4.5f)
+                color = Color.Black.copy(alpha = 0.58f),
+                radius = r * 1.07f,
+                center = c + Offset(0f, (if (pressed) 1.5f else 5f).dp.toPx())
             )
-            // Brushed machined metallic wheel collar
+            // Soft outer halo shadow shifting with tilt
+            val shOff = Offset((-tiltX * 5f).dp.toPx(), (6f - tiltY * 3f).dp.toPx())
             drawCircle(
-                brush = Brush.sweepGradient(
+                brush = Brush.radialGradient(
+                    listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent),
+                    center = c + shOff,
+                    radius = r * 1.15f
+                ),
+                radius = r * 1.15f,
+                center = c + shOff
+            )
+
+            // Massive smooth pearly domed 3D sphere shader
+            drawCircle(
+                brush = Brush.radialGradient(
                     colors = listOf(
-                        ringColor.lighten(0.32f),
-                        ringColor.darken(0.32f),
-                        ringColor.lighten(0.22f),
-                        ringColor.darken(0.42f),
-                        ringColor.lighten(0.32f)
+                        base.lighten(if (isLight) 0.45f else 0.30f),
+                        base,
+                        base.darken(if (isLight) 0.14f else 0.24f),
+                        base.darken(if (isLight) 0.28f else 0.40f)
                     ),
-                    center = center
+                    center = Offset(
+                        x = c.x - dPx * 0.10f + tiltX * dPx * 0.12f,
+                        y = c.y - dPx * 0.16f + tiltY * dPx * 0.10f
+                    ),
+                    radius = r * 1.48f
                 ),
                 radius = r,
-                center = center
+                center = c
             )
-            // Outer rim highlight
-            drawCircle(
-                color = Color.White.copy(alpha = 0.25f),
-                radius = r - 1f,
-                center = center,
-                style = Stroke(width = 1.5f)
-            )
-            val notches = 28
-            for (i in 0 until notches) {
-                val deg = (360f / notches) * i + wheelAngle
-                val rad = Math.toRadians(deg.toDouble())
-                val p1 = Offset(center.x + cos(rad).toFloat() * (r * 0.80f), center.y + sin(rad).toFloat() * (r * 0.80f))
-                val p2 = Offset(center.x + cos(rad).toFloat() * (r * 0.96f), center.y + sin(rad).toFloat() * (r * 0.96f))
-                drawLine(
-                    color = if (i == 0) accentColor else Color.Black.copy(alpha = 0.42f),
-                    start = p1,
-                    end = p2,
-                    strokeWidth = if (i == 0) 5f else 2.2f,
-                    cap = StrokeCap.Round
-                )
-            }
-            // Deep dark well around domed shutter plunger
-            drawCircle(
-                color = Color(0xFF0A0A0D),
-                radius = r * 0.77f,
-                center = center
-            )
-        }
 
-        // Giant coin-sized domed shutter button
-        Box(
-            modifier = Modifier
-                .size(plungerSize)
-                .scale(buttonScale)
-                .shadow(elevation = if (pressed) 2.dp else 12.dp, shape = CircleShape)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            shutterColor.lighten(0.36f),
-                            shutterColor,
-                            shutterColor.darken(0.30f)
-                        ),
-                        center = Offset(
-                            x = plungerPx * (0.44f + tiltX * 0.22f),
-                            y = plungerPx * (0.34f + tiltY * 0.20f)
-                        ),
-                        radius = plungerPx * 0.78f
+            // Ultra-subtle specular dome rim
+            drawCircle(
+                brush = Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = if (isLight) 0.90f else 0.42f),
+                        Color.Transparent,
+                        Color.Black.copy(alpha = 0.24f)
                     )
-                )
-                .border(
-                    width = 2.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = 0.65f), Color.Black.copy(alpha = 0.40f))
-                    ),
-                    shape = CircleShape
-                )
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = onShutterClick
                 ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isVideoMode && isRecording) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.White)
-                )
-            } else {
-                // Machined concentric shutter groove rings
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .border(1.2.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .border(1.dp, Color.Black.copy(alpha = 0.14f), CircleShape)
-                )
-                if (isVideoMode) {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.94f))
-                    )
-                }
-            }
-        }
+                radius = r - 1.dp.toPx(),
+                center = c,
+                style = Stroke(width = 1.6.dp.toPx())
+            )
 
-        if (showWheelLabel && wheelValueLabel.isNotEmpty() && !isRecording) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = (-8).dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(Color(0xEE0B0B0F))
-                    .border(0.9.dp, accentColor.copy(alpha = 0.72f), RoundedCornerShape(7.dp))
-                    .padding(horizontal = 6.dp, vertical = 1.5.dp)
-            ) {
-                Text(
-                    text = wheelValueLabel,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 8.sp,
-                    fontWeight = FontWeight.Black,
-                    color = accentColor,
-                    maxLines = 1
+            if (isVideoMode && isRecording) {
+                val sq = r * 0.50f
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(c.x - sq * 0.5f, c.y - sq * 0.5f),
+                    size = Size(sq, sq),
+                    cornerRadius = CornerRadius(6.dp.toPx())
                 )
+            } else if (isVideoMode) {
+                drawCircle(color = Color.White, radius = r * 0.22f, center = c)
+            } else {
+                // Iconic ultra-clean thin soft silver centered "+" crosshair (exact match to 1287 & 1328!)
+                val arm = r * 0.28f
+                val strokeW = 1.5.dp.toPx()
+                drawLine(ink, Offset(c.x - arm, c.y), Offset(c.x + arm, c.y), strokeWidth = strokeW, cap = StrokeCap.Round)
+                drawLine(ink, Offset(c.x, c.y - arm), Offset(c.x, c.y + arm), strokeWidth = strokeW, cap = StrokeCap.Round)
             }
         }
     }
 }
+
+/**
+ * 1:1 (Not Boring) Camera minimal Manual Telemetry Strip hugging the very bottom INSIDE the viewfinder
+ * (exact match to screenshot 1287: 11 crisp white dots | [◆ 1/15] | ■4352 | 💧4536K).
+ */
+@Composable
+fun ViewfinderManualReadoutBar(
+    evCompensation: Float,
+    shutterLabel: String,
+    isoLabel: String,
+    wbLabel: String,
+    selectedParam: String, // "SHUTTER" | "ISO" | "WB" | "EV"
+    accentColor: Color,
+    onSelectParam: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // 11 uniform crisp white EV exposure meter dots (left — exact 1287 visual!)
+        val activeDot = ((evCompensation + 3f) / 6f * 10f).roundToInt().coerceIn(0, 10)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(RoundedCornerShape(2.dp))
+                .then(
+                    if (selectedParam == "EV") Modifier.border(1.dp, Color.White, RoundedCornerShape(2.dp))
+                    else Modifier
+                )
+                .clickable { onSelectParam("EV") }
+                .padding(horizontal = 4.dp, vertical = 5.dp)
+        ) {
+            for (i in 0..10) {
+                val isCur = i == activeDot
+                Box(
+                    modifier = Modifier
+                        .size(if (isCur && selectedParam == "EV") 3.8.dp else 2.2.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                isCur && selectedParam == "EV" -> accentColor
+                                isCur -> Color.White
+                                else -> Color.White.copy(alpha = 0.85f)
+                            }
+                        )
+                )
+            }
+        }
+
+        // Sharp square-corner shutter readout box with rotated diamond marker [◆ 1/15]
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(1.dp))
+                .then(
+                    if (selectedParam == "SHUTTER") Modifier.border(1.2.dp, Color.White, RoundedCornerShape(1.dp))
+                    else Modifier
+                )
+                .clickable { onSelectParam("SHUTTER") }
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .rotate(45f)
+                    .background(if (selectedParam == "SHUTTER") accentColor else Color.White)
+            )
+            Text(
+                text = shutterLabel,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1
+            )
+        }
+
+        // ISO readout with crisp square glyph (no "ISO" text prefix — exact 1287!)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(1.dp))
+                .then(
+                    if (selectedParam == "ISO") Modifier.border(1.2.dp, Color.White, RoundedCornerShape(1.dp))
+                    else Modifier
+                )
+                .clickable { onSelectParam("ISO") }
+                .padding(horizontal = 5.dp, vertical = 2.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .background(if (selectedParam == "ISO") accentColor else Color.White)
+            )
+            Text(
+                text = isoLabel,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1
+            )
+        }
+
+        // WB readout with crisp droplet glyph (exact 1287!)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(1.dp))
+                .then(
+                    if (selectedParam == "WB") Modifier.border(1.2.dp, Color.White, RoundedCornerShape(1.dp))
+                    else Modifier
+                )
+                .clickable { onSelectParam("WB") }
+                .padding(horizontal = 5.dp, vertical = 2.dp)
+        ) {
+            Icon(
+                Icons.Rounded.WaterDrop,
+                contentDescription = "WB",
+                tint = if (selectedParam == "WB") accentColor else Color.White,
+                modifier = Modifier.size(10.dp)
+            )
+            Text(
+                text = wbLabel,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+// === Shared tactile helper controls used across Shelf, Settings, Customizer, Photo Lab ===
 
 @Composable
 fun TactilePillButton(
@@ -1147,7 +1228,7 @@ fun TactilePillButton(
         label = "pillScale"
     )
     val bg = if (active) Color(skin.accentColor) else Color(skin.topPlateColor).lighten(0.08f)
-    val fg = if (active) bg.contrastInk() else Color(skin.textColor).copy(alpha = 0.92f)
+    val fg = if (active) bg.contrastInk() else bg.contrastInk().copy(alpha = 0.92f)
 
     Box(
         modifier = modifier
@@ -1155,13 +1236,13 @@ fun TactilePillButton(
             .scale(scale)
             .clip(RoundedCornerShape(10.dp))
             .background(
-                Brush.verticalGradient(listOf(bg.lighten(0.16f), bg, bg.darken(0.18f)))
+                Brush.verticalGradient(listOf(bg.lighten(0.14f), bg, bg.darken(0.18f)))
             )
             .border(
                 width = 1.dp,
                 brush = Brush.verticalGradient(
                     listOf(
-                        Color.White.copy(alpha = if (active) 0.45f else 0.24f),
+                        Color.White.copy(alpha = if (active) 0.45f else 0.22f),
                         Color.Black.copy(alpha = 0.42f)
                     )
                 ),
@@ -1184,9 +1265,6 @@ fun TactilePillButton(
     }
 }
 
-/**
- * Tactile horizontal slider with aligned 14dp thumb/track hitbox and fresh closures.
- */
 @Composable
 fun TactileSlider(
     value: Float,
@@ -1304,5 +1382,76 @@ fun TactileSlider(
                 )
             }
         }
+    }
+}
+
+@Composable
+fun OledLcdStrip(
+    skin: CameraBodySkin,
+    isoLabel: String,
+    shutterLabel: String,
+    evLabel: String,
+    wbLabel: String,
+    focusLabel: String,
+    modeShort: String,
+    cameraCode: String,
+    isManual: Boolean,
+    isIsoManual: Boolean = isManual,
+    isShutterManual: Boolean = isManual,
+    onIsoTap: () -> Unit,
+    onShutterTap: () -> Unit,
+    onEvTap: () -> Unit,
+    onWbTap: () -> Unit,
+    onFocusTap: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bg = Color(skin.lcdBgColor)
+    val ink = Color(skin.lcdTextColor)
+    val accent = Color(skin.accentColor)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        LcdCell("ISO", isoLabel, ink, isIsoManual, onIsoTap, Modifier.weight(1f))
+        LcdCell("SS", shutterLabel, ink, isShutterManual, onShutterTap, Modifier.weight(1.05f))
+        LcdCell("EV", evLabel, if (evLabel != "0.0") accent else ink, false, onEvTap, Modifier.weight(0.85f))
+        LcdCell("WB", wbLabel, ink, !wbLabel.equals("AWB", true), onWbTap, Modifier.weight(1.05f))
+        LcdCell("FOC", focusLabel, if (focusLabel != "AF") accent else ink, false, onFocusTap, Modifier.weight(0.85f))
+        Column(modifier = Modifier.weight(1.05f), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(modeShort, style = LcdLabelStyle, color = if (isManual) accent else ink.copy(alpha = 0.58f), maxLines = 1)
+            Text(cameraCode.take(6), style = LcdValueStyle.copy(fontSize = 10.sp), color = accent, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun LcdCell(
+    label: String,
+    value: String,
+    color: Color,
+    highlightDot: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 1.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = LcdLabelStyle, color = color.copy(alpha = 0.55f), maxLines = 1)
+            if (highlightDot) {
+                Box(modifier = Modifier.size(4.dp).clip(CircleShape).background(color))
+            }
+        }
+        Text(value, style = LcdValueStyle, color = color, maxLines = 1, overflow = TextOverflow.Clip)
     }
 }

@@ -38,6 +38,9 @@ fun SettingsSheet(
     onUpdatePrefs: ((AppPreferences) -> AppPreferences) -> Unit,
     onResetAll: () -> Unit,
     onOpenCustomizer: () -> Unit,
+    onOpenShelf: () -> Unit = {},
+    onOpenGallery: () -> Unit = {},
+    onOpenPhotoLab: () -> Unit = {},
     onClose: () -> Unit,
     onTick: () -> Unit
 ) {
@@ -96,9 +99,43 @@ fun SettingsSheet(
         ) {
             Spacer(Modifier.height(2.dp))
 
+            // Quick-launch deck so every power feature is 1 tap from the clean !Camera top-left button
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TactilePillButton("FILTERS", false, skin, { onClose(); onOpenShelf(); onTick() }, Modifier.weight(1f), 34.dp)
+                TactilePillButton("GALLERY", false, skin, { onClose(); onOpenGallery(); onTick() }, Modifier.weight(1f), 34.dp)
+                TactilePillButton("LAB", false, skin, { onClose(); onOpenPhotoLab(); onTick() }, Modifier.weight(0.85f), 34.dp)
+                TactilePillButton("BODY", true, skin, { onClose(); onOpenCustomizer(); onTick() }, Modifier.weight(0.9f), 34.dp)
+            }
+
+            SectionLabel("QUICK CAPTURE SETUP")
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(AspectRatio.entries) { ar ->
+                    TactilePillButton(
+                        text = ar.label,
+                        active = prefs.aspectRatio == ar,
+                        skin = skin,
+                        onClick = { onUpdatePrefs { it.copy(aspectRatio = ar) }; onTick() },
+                        height = 30.dp,
+                        modifier = Modifier.widthIn(min = 58.dp)
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SelfTimer.entries.forEach { t ->
+                    TactilePillButton(
+                        text = if (t == SelfTimer.OFF) "TIMER OFF" else "${t.label} TIMER",
+                        active = prefs.selfTimer == t,
+                        skin = skin,
+                        onClick = { onUpdatePrefs { it.copy(selfTimer = t) }; onTick() },
+                        height = 30.dp,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
             SettingsToggleRow(
                 title = "Pro / Manual Controls (M Mode)",
-                subtitle = "Same as flipping the physical A ↔ M switch on the camera body",
+                subtitle = "Same as tapping A ↔ M on the top-left camera button",
                 checked = prefs.proModeEnabled,
                 accent = accent,
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(proModeEnabled = v) }; onTick() }

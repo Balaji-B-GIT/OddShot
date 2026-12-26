@@ -381,6 +381,12 @@ class MainActivity : ComponentActivity() {
                                             Toast.makeText(this@MainActivity, "Settings reset to defaults", Toast.LENGTH_SHORT).show()
                                         },
                                         onOpenCustomizer = { activeOverlay = OverlayScreen.CUSTOMIZER },
+                                        onOpenShelf = { showShelf = true },
+                                        onOpenGallery = { activeOverlay = OverlayScreen.GALLERY },
+                                        onOpenPhotoLab = {
+                                            labSourceUri = null
+                                            activeOverlay = OverlayScreen.PHOTO_LAB
+                                        },
                                         onClose = { showSettings = false },
                                         onTick = {
                                             app.soundEngine.play(SoundEngine.SoundKey.DIAL_TICK, 0.5f)
