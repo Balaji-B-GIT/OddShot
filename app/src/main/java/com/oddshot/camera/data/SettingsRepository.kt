@@ -3,6 +3,7 @@ package com.oddshot.camera.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.oddshot.camera.model.*
+import com.oddshot.camera.util.MediaKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -162,34 +163,35 @@ class SettingsRepository(context: Context) {
         }
     }
 
-    fun saveRecipeForMedia(mediaKey: String, recipe: EditRecipe) {
-        prefs.edit().putString("recipe_$mediaKey", recipe.toJson().toString()).apply()
-    }
+    fun saveRecipeForMedia(mediaKey: String, recipe: EditRecipe) =
+        putMedia("recipe_", mediaKey, recipe.toJson().toString())
 
     fun loadRecipeForMedia(mediaKey: String): EditRecipe? = runCatching {
-        prefs.getString("recipe_$mediaKey", null)?.let { EditRecipe.fromJson(JSONObject(it)) }
+        getMedia("recipe_", mediaKey)?.let { EditRecipe.fromJson(JSONObject(it)) }
     }.getOrNull()
 
-    fun saveMediaCameraTag(mediaKey: String, cameraCode: String) {
-        prefs.edit().putString("camtag_$mediaKey", cameraCode).apply()
+    fun saveMediaCameraTag(mediaKey: String, cameraCode: String) = putMedia("camtag_", mediaKey, cameraCode)
+
+    fun getMediaCameraTag(mediaKey: String): String? = getMedia("camtag_", mediaKey)
+
+    fun saveOriginalPairUri(styledKey: String, originalUri: String) = putMedia("orig_", styledKey, originalUri)
+
+    fun getOriginalPairUri(styledKey: String): String? = getMedia("orig_", styledKey)
+
+    private fun putMedia(prefix: String, mediaKey: String, value: String) {
+        prefs.edit().putString(prefix + MediaKey.canonical(mediaKey), value).apply()
     }
 
-    fun getMediaCameraTag(mediaKey: String): String? = prefs.getString("camtag_$mediaKey", null)
-
-    fun saveOriginalPairUri(styledKey: String, originalUri: String) {
-        prefs.edit().putString("orig_$styledKey", originalUri).apply()
-    }
-
-    fun getOriginalPairUri(styledKey: String): String? = prefs.getString("orig_$styledKey", null)
+    private fun getMedia(prefix: String, mediaKey: String): String? =
+        MediaKey.variants(mediaKey).firstNotNullOfOrNull { prefs.getString(prefix + it, null) }
 
     fun cleanupMediaMetadata(mediaKey: String) {
-        prefs.edit()
-            .remove("recipe_$mediaKey")
-            .remove("camtag_$mediaKey")
-            .remove("orig_$mediaKey")
-            .apply()
+        val keys = MediaKey.variants(mediaKey)
+        val editor = prefs.edit()
+        keys.forEach { editor.remove("recipe_$it").remove("camtag_$it").remove("orig_$it") }
+        editor.apply()
         _favoriteMediaUris.update { cur ->
-            val set = cur - mediaKey
+            val set = cur - keys.toSet()
             prefs.edit().putStringSet(KEY_FAV_MEDIA, set).apply()
             set
         }
