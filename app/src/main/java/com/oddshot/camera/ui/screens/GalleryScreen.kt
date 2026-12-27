@@ -236,9 +236,23 @@ fun GalleryScreen(
                 TextButton(onClick = {
                     pendingDelete = null
                     scope.launch {
-                        val ok = withContext(Dispatchers.IO) { mediaRepository.deleteMedia(del.uri) }
+                        val delKey = del.uri.toString()
+                        val pairedOrig = settings.getOriginalPairUri(delKey)?.let { Uri.parse(it) }
+                        val sameUri = pairedOrig != null &&
+                            com.oddshot.camera.util.MediaKey.canonical(pairedOrig.toString()) ==
+                            com.oddshot.camera.util.MediaKey.canonical(delKey)
+                        val ok = withContext(Dispatchers.IO) {
+                            val mainOk = mediaRepository.deleteMedia(del.uri)
+                            if (mainOk && pairedOrig != null && !sameUri &&
+                                !settings.isOriginalReferencedElsewhere(pairedOrig.toString(), delKey)
+                            ) {
+                                mediaRepository.deleteMedia(pairedOrig)
+                            }
+                            mainOk
+                        }
                         if (ok) {
-                            thumbCache.remove(del.uri.toString())
+                            settings.cleanupMediaMetadata(delKey)
+                            thumbCache.remove(delKey)
                             selectedItem = null
                             reloadMedia()
                             Toast.makeText(context, "Deleted", Toast.LENGTH_SHORT).show()
@@ -374,7 +388,15 @@ private fun GalleryFullViewer(
     val context = LocalContext.current
     val accent = Color(skin.accentColor)
     var showingOriginal by remember { mutableStateOf(false) }
-    val activeUri = if (showingOriginal && originalPairUri != null) originalPairUri else item.uri
+    var origReadable by remember(originalPairUri) { mutableStateOf(false) }
+    LaunchedEffect(originalPairUri) {
+        origReadable = if (originalPairUri == null) false else withContext(Dispatchers.IO) {
+            mediaRepository.canReadUri(originalPairUri)
+        }
+        if (!origReadable) showingOriginal = false
+    }
+    val validOrigUri = originalPairUri.takeIf { origReadable }
+    val activeUri = if (showingOriginal && validOrigUri != null) validOrigUri else item.uri
 
     var bitmap by remember(activeUri) { mutableStateOf<Bitmap?>(null) }
     var exif by remember(activeUri) { mutableStateOf(ExifMetadata()) }
@@ -417,7 +439,7 @@ private fun GalleryFullViewer(
                     color = accent,
                     letterSpacing = 1.4.sp
                 )
-                if (originalPairUri != null) {
+                if (validOrigUri != null) {
                     TactilePillButton(
                         text = if (showingOriginal) "STYLED" else "ORIG",
                         active = showingOriginal,

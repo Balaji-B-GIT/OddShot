@@ -212,7 +212,7 @@ fun OnboardingScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             "Tactile 3D dials & haptics",
-                            "28+ Dazz film filters & LUTs",
+                            "28 film looks & custom LUTs",
                             "100% private & on-device"
                         ).forEach { label ->
                             Row(

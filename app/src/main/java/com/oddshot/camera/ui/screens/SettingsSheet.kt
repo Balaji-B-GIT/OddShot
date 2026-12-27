@@ -12,12 +12,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +51,7 @@ fun SettingsSheet(
     onTick: () -> Unit
 ) {
     val accent = Color(skin.accentColor)
+    var showResetConfirm by remember { mutableStateOf(false) }
     val sheetBg = Color(skin.bodyColor).let {
         Color(
             red = (it.red * 0.22f + 0.06f).coerceIn(0f, 1f),
@@ -262,7 +269,7 @@ fun SettingsSheet(
 
             SettingsToggleRow(
                 title = "Live Histogram",
-                subtitle = "RGB + luminance clipping monitor inside viewfinder",
+                subtitle = "RGB + luminance monitor inside viewfinder (Pro mode)",
                 checked = prefs.showHistogram,
                 accent = accent,
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(showHistogram = v) }; onTick() }
@@ -276,7 +283,7 @@ fun SettingsSheet(
             )
             SettingsToggleRow(
                 title = "Zebra Exposure Stripes",
-                subtitle = "Diagonal warning stripes over clipped highlights",
+                subtitle = "Diagonal warning stripes over clipped highlights (Pro mode)",
                 checked = prefs.showZebras,
                 accent = accent,
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(showZebras = v) }; onTick() }
@@ -294,7 +301,7 @@ fun SettingsSheet(
             }
             SettingsToggleRow(
                 title = "Focus Peaking (MF)",
-                subtitle = "Sobel edge highlights when pulling manual focus",
+                subtitle = "Sobel edge highlights when pulling manual focus (Pro mode)",
                 checked = prefs.showFocusPeaking,
                 accent = accent,
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(showFocusPeaking = v) }; onTick() }
@@ -370,7 +377,7 @@ fun SettingsSheet(
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0x22FF3B30))
                     .border(1.dp, Color(0x66FF3B30), RoundedCornerShape(12.dp))
-                    .clickable { onResetAll(); onTick() }
+                    .clickable { showResetConfirm = true; onTick() }
                     .padding(12.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -401,6 +408,26 @@ fun SettingsSheet(
             }
             Spacer(Modifier.height(10.dp))
         }
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            containerColor = Color(0xFF1A1922),
+            titleContentColor = Color.White,
+            title = { Text("Reset Camera Settings?", fontWeight = FontWeight.Bold) },
+            text = { Text("Restore all preferences to defaults? Your saved photos and custom colorways won't be deleted.", fontSize = 13.sp, color = Color.White.copy(alpha = 0.78f)) },
+            confirmButton = {
+                TextButton(onClick = { showResetConfirm = false; onResetAll(); onTick() }) {
+                    Text("RESET", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Black)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text("CANCEL", color = Color.White.copy(alpha = 0.65f))
+                }
+            }
+        )
     }
 }
 

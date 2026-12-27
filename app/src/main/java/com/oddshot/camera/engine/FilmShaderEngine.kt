@@ -76,40 +76,41 @@ data class FilmShaderUniforms(
             flashGelHex: Long = 0L,
             aspect: Float = 0.75f
         ): FilmShaderUniforms {
+            val mix = filmIntensity.coerceIn(0f, 1f)
             val p = profile
-            val gr = if (removeGrain) 0f else (camera.grain + (p?.grainDelta ?: 0f)).coerceIn(0f, 0.65f)
+            val baseGrain = if (removeGrain) 0f else (camera.grain + (p?.grainDelta ?: 0f)).coerceIn(0f, 0.65f)
             val gelActive = flashGelHex != 0L && (flashGelHex and 0x00FFFFFFL) != 0x00FFFFFFL
             val gelR = if (gelActive) ((flashGelHex shr 16) and 0xFF) / 255f else 1f
             val gelG = if (gelActive) ((flashGelHex shr 8) and 0xFF) / 255f else 1f
             val gelB = if (gelActive) (flashGelHex and 0xFF) / 255f else 1f
             return FilmShaderUniforms(
-                exposure = camera.exposure + evBias * 0.25f,
-                contrast = (camera.contrast + (p?.contrastDelta ?: 0f)).coerceIn(0.6f, 1.7f),
-                saturation = (camera.saturation + (p?.saturationDelta ?: 0f)).coerceIn(0f, 1.8f),
-                temperature = (camera.temperature + (p?.tempDelta ?: 0f)).coerceIn(-0.6f, 0.6f),
-                tint = (camera.tint + (p?.tintDelta ?: 0f)).coerceIn(-0.6f, 0.6f),
-                fade = (camera.fade + (p?.fadeDelta ?: 0f)).coerceIn(0f, 0.38f),
-                shadowR = camera.shadowR + (p?.shadowTintR ?: 0f),
-                shadowG = camera.shadowG + (p?.shadowTintG ?: 0f),
-                shadowB = camera.shadowB + (p?.shadowTintB ?: 0f),
-                highlightR = camera.highlightR + (p?.highlightTintR ?: 0f),
-                highlightG = camera.highlightG + (p?.highlightTintG ?: 0f),
-                highlightB = camera.highlightB + (p?.highlightTintB ?: 0f),
-                redScale = camera.redScale,
-                greenScale = camera.greenScale,
-                blueScale = camera.blueScale,
-                grain = gr,
-                halation = camera.halation,
-                bloom = camera.bloom,
-                vignette = camera.vignette,
-                chromaticAberration = camera.chromaticAberration,
-                lightLeak = camera.lightLeakStrength,
+                exposure = camera.exposure * mix + evBias * 0.25f,
+                contrast = (1f + ((camera.contrast + (p?.contrastDelta ?: 0f)) - 1f) * mix).coerceIn(0.6f, 1.7f),
+                saturation = (1f + ((camera.saturation + (p?.saturationDelta ?: 0f)).coerceIn(0f, 1.8f) - 1f) * mix).coerceIn(0f, 2f),
+                temperature = ((camera.temperature + (p?.tempDelta ?: 0f)) * mix).coerceIn(-0.6f, 0.6f),
+                tint = ((camera.tint + (p?.tintDelta ?: 0f)) * mix).coerceIn(-0.6f, 0.6f),
+                fade = ((camera.fade + (p?.fadeDelta ?: 0f)) * mix).coerceIn(0f, 0.45f),
+                shadowR = (camera.shadowR + (p?.shadowTintR ?: 0f)) * mix,
+                shadowG = (camera.shadowG + (p?.shadowTintG ?: 0f)) * mix,
+                shadowB = (camera.shadowB + (p?.shadowTintB ?: 0f)) * mix,
+                highlightR = (camera.highlightR + (p?.highlightTintR ?: 0f)) * mix,
+                highlightG = (camera.highlightG + (p?.highlightTintG ?: 0f)) * mix,
+                highlightB = (camera.highlightB + (p?.highlightTintB ?: 0f)) * mix,
+                redScale = 1f + (camera.redScale - 1f) * mix,
+                greenScale = 1f + (camera.greenScale - 1f) * mix,
+                blueScale = 1f + (camera.blueScale - 1f) * mix,
+                grain = baseGrain * mix,
+                halation = camera.halation * mix,
+                bloom = camera.bloom * mix,
+                vignette = camera.vignette * mix,
+                chromaticAberration = camera.chromaticAberration * mix,
+                lightLeak = camera.lightLeakStrength * mix,
                 lightLeakHue = camera.lightLeakHue,
-                leakSeed = (leakSeed % 17).toFloat(),
+                leakSeed = kotlin.math.abs(leakSeed).toFloat(),
                 dust = dust.coerceIn(0f, 1f),
-                scanlines = if (camera.isVideoCamera) camera.scanlines else 0f,
-                gateWeave = if (camera.isVideoCamera) camera.gateWeave else 0f,
-                filmIntensity = filmIntensity.coerceIn(0f, 1f),
+                scanlines = if (camera.isVideoCamera) camera.scanlines * mix else 0f,
+                gateWeave = if (camera.isVideoCamera) camera.gateWeave * mix else 0f,
+                filmIntensity = mix,
                 lutIntensity = if (lutSize > 1f) lutIntensity.coerceIn(0f, 1f) else 0f,
                 lutSize = lutSize,
                 lensMode = lensType.modeCode,
@@ -374,10 +375,10 @@ object FilmShaderEngine {
             float gLum = luma(graded);
             graded = mix(vec3(gLum), graded, uSaturation);
 
-            // Filmic S-curve contrast
+            // Filmic S-curve contrast (scaled by film strength so 0% leaves contrast untouched)
             graded = clamp((graded - 0.5) * uContrast + 0.5, 0.0, 1.0);
             vec3 sCurve = graded * graded * (3.0 - 2.0 * graded);
-            graded = mix(graded, sCurve, 0.28);
+            graded = mix(graded, sCurve, 0.28 * uFilmIntensity);
 
             // Split toning (using post-contrast luma for accuracy)
             float postLum = luma(graded);
@@ -401,7 +402,8 @@ object FilmShaderEngine {
 
             // Organic corner light leak with clamped 3-stop hue palette + random seed position
             if (uLightLeak > 0.01) {
-                vec2 corner1 = vec2(fract(uLeakSeed * 0.37) > 0.5 ? 0.96 : 0.04, 0.14 + fract(uLeakSeed * 0.23) * 0.65);
+                float ls = abs(uLeakSeed);
+                vec2 corner1 = vec2(fract(ls * 0.37) > 0.5 ? 0.96 : 0.04, 0.14 + fract(ls * 0.23) * 0.65);
                 vec2 corner2 = vec2(1.0 - corner1.x, 1.0 - corner1.y);
                 float leakGrad = 1.0 - smoothstep(0.0, 0.85, length(screenUv - corner1));
                 float leakGrad2 = (1.0 - smoothstep(0.0, 0.75, length(screenUv - corner2))) * 0.42;
@@ -445,16 +447,19 @@ object FilmShaderEngine {
                 graded *= (1.0 - uScanlines * 0.12 * scan);
             }
 
-            // Blend film simulation intensity
-            col = mix(rawCol, clamp(graded, 0.0, 1.0), uFilmIntensity);
+            // Film stock parameters are already scaled by uFilmIntensity; keep user EV/HDR/gel/dust active at 0%
+            col = clamp(graded, 0.0, 1.0);
 
             // Apply 3D LUT (same order as ImageProcessor)
             col = applyLut(col);
 
-            // Vignette (outer optical falloff last, valid GLSL smoothstep ordering!)
+            // Vignette (aspect-corrected circular distance matching ImageProcessor!)
             if (uVignette > 0.005) {
-                float vig = 1.0 - smoothstep(0.24, 0.92, dist * (0.95 + uVignette * 0.55));
-                col *= mix(1.0 - uVignette * 0.78, 1.0, vig);
+                vec2 vd = dir * vec2(uAspect, 1.0);
+                float maxR = length(vec2(0.5 * uAspect, 0.5));
+                float distN = length(vd) / max(maxR, 0.001);
+                float vig = 1.0 - smoothstep(0.34, 1.06, distN);
+                col *= mix(1.0 - uVignette * 0.72, 1.0, vig);
             }
 
             // Fisheye circular optical border

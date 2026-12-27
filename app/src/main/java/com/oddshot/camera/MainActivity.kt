@@ -54,12 +54,14 @@ private enum class OverlayScreen {
 class MainActivity : ComponentActivity() {
 
     private var shutterTrigger by mutableIntStateOf(0)
+    private var hasCameraPerm by mutableStateOf(false)
     private var isViewfinderActive = true
     private lateinit var app: OddShotApp
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app = application as OddShotApp
+        hasCameraPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -82,11 +84,6 @@ class MainActivity : ComponentActivity() {
             val luts by app.settings.luts.collectAsState()
             val presets by app.settings.presets.collectAsState()
 
-            var hasCameraPerm by remember {
-                mutableStateOf(
-                    ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                )
-            }
             var activeOverlay by remember {
                 mutableStateOf(
                     if (shortcutAction == "com.oddshot.camera.ACTION_OPEN_LAB") OverlayScreen.PHOTO_LAB
@@ -267,19 +264,21 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onToggleHidden = { cid ->
-                                            app.settings.updatePreferences {
-                                                val s = it.hiddenCameraIds.toMutableSet()
+                                            app.settings.updatePreferences { p ->
+                                                val photoIds = com.oddshot.camera.model.FilmCameraCatalog.PHOTO_CAMERAS.map { it.id }.toSet()
+                                                val s = p.hiddenCameraIds.toMutableSet()
                                                 if (s.contains(cid)) {
                                                     s.remove(cid)
-                                                } else if (com.oddshot.camera.model.FilmCameraCatalog.ALL.size - s.size > 1) {
-                                                    s.add(cid)
+                                                } else if (cid in photoIds) {
+                                                    val visiblePhotoCount = photoIds.count { it !in s }
+                                                    if (visiblePhotoCount > 1) s.add(cid)
                                                 }
-                                                it.copy(hiddenCameraIds = s)
+                                                p.copy(hiddenCameraIds = s)
                                             }
                                         },
                                         onMoveCamera = { cid, delta ->
                                             app.settings.updatePreferences { p ->
-                                                val ids = com.oddshot.camera.model.FilmCameraCatalog.ALL.map { it.id }
+                                                val ids = com.oddshot.camera.model.FilmCameraCatalog.PHOTO_CAMERAS.map { it.id }
                                                 val ordered = (p.cameraOrder.filter { it in ids } + ids.filter { it !in p.cameraOrder }).toMutableList()
                                                 val idx = ordered.indexOf(cid)
                                                 val nextIdx = (idx + delta).coerceIn(0, ordered.lastIndex)
@@ -442,7 +441,7 @@ class MainActivity : ComponentActivity() {
                                 presets = presets,
                                 onPickFromGallery = { photoPicker.launch("image/*") },
                                 onImportLutClick = { lutPicker.launch(arrayOf("*/*")) },
-                                onExported = { newUri -> labSourceUri = newUri },
+                                onExported = { /* Keep current edit, preview & Undo stack intact on screen */ },
                                 onClose = { activeOverlay = OverlayScreen.NONE },
                                 onTick = {
                                     app.soundEngine.play(SoundEngine.SoundKey.FOCUS_TICK, 0.45f)
@@ -458,8 +457,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        hasCameraPerm = granted
         app.tiltSensor.start()
         app.cameraController.startThread()
+        if (granted) {
+            app.cameraController.reopenIfNeeded()
+        } else {
+            app.cameraController.closeCamera()
+        }
     }
 
     override fun onPause() {
@@ -467,6 +473,13 @@ class MainActivity : ComponentActivity() {
         app.tiltSensor.stop()
         app.cameraController.pauseOrientationListener()
         app.cameraController.closeCamera()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing && !isChangingConfigurations) {
+            app.cameraController.stopThread()
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

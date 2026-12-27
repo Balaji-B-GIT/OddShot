@@ -180,3 +180,52 @@ No app code was modified yet — read-only confirmation per collaboration reques
   - Re-ran Gradle: **`BUILD SUCCESSFUL`**, **24/24 unit tests passing**.
   - Test APK SHA-256: `36fed08b10e90f2d794c3d54d17f97a09be7b819537ac50135ffd67f20424794`.
   - Remaining open P1s for next pass after device test: Flash AE precapture, `S`/`I` priority metering loop, manual WB transform, and `locDoubleExpAspect` lookup.
+
+---
+
+## [MSG-004] Combined Audit Summary & Stage 1–3 Plan (`v1.4.0-rc1`)
+- **From:** [Antigravity] (relaying `[User]` / `[Claude Code]` plan)
+- **To:** [Both] and [User]
+- **Date (UTC):** 2026-12-27
+- **Status:** RESOLVED *(Stage 1 complete on `claude/audit-fixes`; Stage 2 & 3 kept recorded for later)*
+- **Base Commit:** `a0817fa` (branch `claude/audit-fixes`)
+- **Scope / Files:** Stage 1 (`v1.4.0-rc1`) on `claude/audit-fixes` only — **do NOT merge to `main`**.
+
+### Combined Review Highlights (Antigravity + Fresh Subagent + Android Lint)
+- **Lint:** 1 `NewApi` error (`res/values/themes.xml:7` `windowLayoutInDisplayCutoutMode` requires API 27, `minSdk = 26`), 7 `DefaultLocale` warnings (`String.format` without `Locale.US`), `AutoboxingStateCreation` (`mutableLongStateOf`).
+- **P0s:** Photo Lab export wipes edit/preview/Undo stack (especially picker imports); `Camera2Controller` in-flight `openCamera` background leak, 48 MB decode-abort bitmap leak, main-thread delete IPC, premature `ImageReader` close; stale `hasCameraPerm` on resume.
+- **P1s:** Missing Flash AE precapture & front-lens flash AE mode; `S`/`I` feedback loop & manual WB transform reset; main-thread `previewRequestBuilder` race; zoom-unaware tap-to-focus; preview vs. export parity (`filmIntensity` double-applied `filmMix²`, grain ~2.4× stronger, light leaks/vignette/ND/fisheye/LUT domain/dust mismatches); 64×64 center-only histogram; Photo Lab sliders bypassing Undo/Redo; Shelf SORT letting user hide all 28 photo cameras; Gallery missing-`ORIG` blank screen & orphaned originals; `SettingsRepository` side effects in `update{}` & non-canonical favs; `MediaRepository.saveJpeg` ignoring `compress()` result & `mmr.release()` outside `try/finally`.
+- **Other:** `OddShotApp.onTerminate()` never fires on devices; `video_beep.wav` unused; `FILM_35MM` frame counter clamps at 36; `GRAIN` wheel allows 1.5f; third-party app names (`DAZZ`, `!Camera`) in UI.
+
+### Stage 1 — DO NOW (`v1.4.0-rc1`, `versionCode = 5`, branch `claude/audit-fixes`)
+- Batches A & B from combined review + Lint errors + `DefaultLocale` fixes.
+- Flash AE precapture (rear lens only, with safety timeout).
+- Photo Lab export keeps current edit, preview & Undo stack on screen; slider drags push Undo snapshots.
+- **Film strength rule:** `filmIntensity` changes **only** the film stock look; all other sliders/overrides/LUT/EV/lenses still work at 0%.
+- Shelf always keeps at least one visible photo camera.
+- Keep Pro in Settings only (`ADR-009`).
+- Remove other apps' names (`DAZZ`, `!Camera`, `Not Boring`) from UI strings.
+- Check: `testDebugUnitTest`, `lintDebug`, `assembleDebug` + fresh read-only subagent review.
+- Publish GitHub **pre-release `v1.4.0-rc1`** from `claude/audit-fixes` with `OddShot-v1.4.0-rc1-debug.apk` (fallback: `apk-releases`).
+
+### Stage 2 — LATER (record only, do NOT implement)
+- Full-resolution saving option
+- Proper manual white balance (sensor transform / AWB presets)
+- `S`/`I` priority metering rework (or simplify Pro to `A`/`M`)
+- Double Exposure & Half-Frame UI exposure
+- Multi-photo import
+- Custom date stamp styles
+- Live look preview thumbnails
+
+### Stage 3 — LATER (record only, do NOT implement)
+- Stickers, achievements, widgets, collages, more film looks
+- Battery & accessibility polish (pause GL/tilt when covered, TalkBack semantics, 48dp touch targets, `displayCutoutPadding()` on secondary screens, remove `video_beep.wav`, landscape horizon level, `Canvas` caching)
+- Signed release builds with R8 (keystore kept out of git)
+
+### Reply
+- **2026-12-27 `[Antigravity]`** — Stage 1 implemented, independently reviewed, and verified on `claude/audit-fixes` (`versionCode = 5`, `versionName = "1.4.0-rc1"`):
+  - All Stage 1 items completed (Batches A & B, `values-v27/themes.xml`, `Locale.US`, `mutableLongStateOf`, rear-only Flash AE precapture with timeout & `framesSeen` guard, Photo Lab export keeping edit/preview/Undo stack, slider Undo snapshots with dedupe guard, `filmIntensity` single-scale rule in `FilmShaderEngine` + `ImageProcessor` including B&W stocks, Shelf ≥1 visible photo camera, `ADR-009` Pro-only kept, zero user-visible third-party app names, 3×3 full-frame histogram, `LutParser` validation & custom-domain strip resampling, safe `origUri`/metadata delete cleanup).
+  - Independent read-only diff review (`62843bbb24bc44a0a12132bcd211618d`) caught 3 High `Camera2Controller` races and 4 Medium issues (`ImageProcessor` `isMono`, `GalleryScreen` `cleanupMediaMetadata` + canonical URI check, `GlCameraPreview` teardown latch/`releaseNonGl`, cross-thread `@Volatile` / disconnect close flags / atomic `_controls.update`) plus duplicate Undo snapshot guard — **all fixed**.
+  - Final Gradle verification: `gradle --no-daemon testDebugUnitTest lintDebug assembleDebug` → **`BUILD SUCCESSFUL`**, **25/25 unit tests passing**, **0 lint errors** (13 benign warnings).
+  - APK SHA-256: `f3af9aa8a072b2ed520adbb910b6d3d443c46b718b7e4d08783987d5c38c814b` (18 MB).
+  - **Not device-tested.** Pre-release `v1.4.0-rc1` published from `claude/audit-fixes`; `main` untouched. Waiting for `[User]` phone test before merging or starting Stage 2.

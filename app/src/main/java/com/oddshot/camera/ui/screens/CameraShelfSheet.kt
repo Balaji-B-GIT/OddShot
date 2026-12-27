@@ -78,9 +78,9 @@ fun CameraShelfSheet(
         )
     }
     val orderedCatalog = remember(prefs.cameraOrder) {
-        val byId = FilmCameraCatalog.ALL.associateBy { it.id }
+        val byId = FilmCameraCatalog.PHOTO_CAMERAS.associateBy { it.id }
         val head = prefs.cameraOrder.mapNotNull { byId[it] }
-        val rest = FilmCameraCatalog.ALL.filter { it.id !in prefs.cameraOrder }
+        val rest = FilmCameraCatalog.PHOTO_CAMERAS.filter { it.id !in prefs.cameraOrder }
         head + rest
     }
 
@@ -109,7 +109,7 @@ fun CameraShelfSheet(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "DAZZ FILM FILTERS & OPTICS",
+                text = "FILM LOOKS & OPTICS",
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Black,
@@ -569,7 +569,7 @@ fun CameraShelfSheet(
                         }
                     }
 
-                    Text("ANALOG IMPERFECTIONS (DAZZ FX)", fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.5f), letterSpacing = 1.2.sp)
+                    Text("ANALOG IMPERFECTIONS", fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.5f), letterSpacing = 1.2.sp)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TactilePillButton(
                             text = if (prefs.dustScratchesEnabled) "DUST ON" else "DUST OFF",

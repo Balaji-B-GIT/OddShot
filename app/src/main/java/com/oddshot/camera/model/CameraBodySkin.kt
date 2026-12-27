@@ -156,7 +156,7 @@ data class CameraBodySkin(
             CameraBodySkin(
                 id = "obsidian",
                 name = "Obsidian",
-                subtitle = "Classic !Camera",
+                subtitle = "Classic Matte",
                 bodyColor = 0xFF1C1C1F,
                 topPlateColor = 0xFF3E3C41,
                 dialColor = 0xFF5D18C9,

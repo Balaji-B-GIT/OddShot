@@ -33,6 +33,7 @@ import com.oddshot.camera.util.ExifHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlin.math.*
 
 data class CaptureResultBundle(
@@ -65,26 +66,30 @@ class Camera2Controller(
 
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
-    private var previewRequestBuilder: CaptureRequest.Builder? = null
+    @Volatile private var previewRequestBuilder: CaptureRequest.Builder? = null
     private var previewSurface: Surface? = null
     private var jpegReader: ImageReader? = null
     private var rawReader: ImageReader? = null
 
     private var activeCharacteristics: CameraCharacteristics? = null
     private var previewSurfaceTexture: SurfaceTexture? = null
-    private var activeLensId: String? = null
-    private var pendingLensIdToOpen: String? = null
-    private var isClosingCamera = false
+    @Volatile private var activeLensId: String? = null
+    @Volatile private var pendingLensIdToOpen: String? = null
+    @Volatile private var isClosingCamera = false
+    @Volatile private var isOpeningCamera = false
+    @Volatile private var closeRequestedDuringOpen = false
 
     private var captureCounter = 0L
     private var activeCapture: PendingCapture? = null
     private var captureTimeoutRunnable: Runnable? = null
+    private var precaptureTimeoutRunnable: Runnable? = null
+    @Volatile private var isAwaitingPrecapture = false
     private var sensorOrientation = 90
-    private var isFrontLens = false
+    @Volatile private var isFrontLens = false
     private var deviceRotationDeg = 0
     private var jpegQuality = 94
     private var stabilizationEnabled = true
-    private var currentFlashMode: FlashMode = FlashMode.OFF
+    @Volatile private var currentFlashMode: FlashMode = FlashMode.OFF
     private var mirrorFront = true
     private var previewSize = Size(1440, 1080)
     private var lastMeteringRegions: Array<MeteringRectangle>? = null
@@ -247,7 +252,7 @@ class Camera2Controller(
         if (cameraDevice != null) {
             // Serialize open after onClosed() to avoid system-wide camera leak race
             pendingLensIdToOpen = lens.id
-            closeCamera()
+            closeCamera(clearPending = false)
         } else {
             openCamera(lens.id)
         }
@@ -272,11 +277,18 @@ class Camera2Controller(
             backgroundHandler
         } ?: return
         if (previewSurfaceTexture == null) return
-        if (isClosingCamera) {
+        if (isClosingCamera || isOpeningCamera) {
+            if (targetId != activeLensId) {
+                closeRequestedDuringOpen = true
+            } else {
+                closeRequestedDuringOpen = false
+            }
             pendingLensIdToOpen = targetId
             return
         }
 
+        isOpeningCamera = true
+        closeRequestedDuringOpen = false
         runCatching {
             val chars = cameraManager.getCameraCharacteristics(targetId)
             activeCharacteristics = chars
@@ -289,7 +301,11 @@ class Camera2Controller(
 
             cameraManager.openCamera(targetId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
-                    if (isClosingCamera || activeLensId != camera.id) {
+                    isOpeningCamera = false
+                    val pending = pendingLensIdToOpen
+                    if (isClosingCamera || closeRequestedDuringOpen || activeLensId != camera.id || (pending != null && pending != camera.id)) {
+                        closeRequestedDuringOpen = false
+                        isClosingCamera = true
                         camera.close()
                         return
                     }
@@ -299,21 +315,34 @@ class Camera2Controller(
                 }
 
                 override fun onClosed(camera: CameraDevice) {
+                    isOpeningCamera = false
                     isClosingCamera = false
+                    closeRequestedDuringOpen = false
                     val nextId = pendingLensIdToOpen
                     pendingLensIdToOpen = null
                     if (nextId != null && previewSurfaceTexture != null) {
                         openCamera(nextId)
+                    } else {
+                        runCatching { jpegReader?.close() }
+                        jpegReader = null
+                        runCatching { rawReader?.close() }
+                        rawReader = null
                     }
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
+                    isOpeningCamera = false
+                    closeRequestedDuringOpen = false
+                    isClosingCamera = true
                     camera.close()
                     cameraDevice = null
                     _isReady.value = false
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
+                    isOpeningCamera = false
+                    closeRequestedDuringOpen = false
+                    isClosingCamera = true
                     camera.close()
                     cameraDevice = null
                     _isReady.value = false
@@ -321,6 +350,7 @@ class Camera2Controller(
                 }
             }, handler)
         }.onFailure {
+            isOpeningCamera = false
             _cameraError.value = it.message ?: "Unable to open camera"
         }
     }
@@ -328,7 +358,7 @@ class Camera2Controller(
     private fun updateHardwareRanges(chars: CameraCharacteristics) {
         val isoRange: Range<Int>? = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
         val expRange: Range<Long>? = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
-        val maxFocus = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 10f
+        val maxFocus = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         val zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
         } else null
@@ -340,7 +370,8 @@ class Camera2Controller(
             isoRangeMax = isoRange?.upper?.coerceAtMost(12800) ?: 3200,
             minShutterNs = expRange?.lower?.coerceAtLeast(50_000L) ?: 250_000L,
             maxShutterNs = expRange?.upper?.coerceAtMost(4_000_000_000L) ?: 500_000_000L,
-            maxFocusDiopter = maxFocus.coerceAtLeast(0.5f),
+            maxFocusDiopter = maxFocus.coerceAtLeast(0f),
+            isFocusManual = if (maxFocus <= 0f) false else _controls.value.isFocusManual,
             minZoom = minZoom.coerceIn(0.5f, 1f),
             maxZoom = maxZoom.coerceIn(1f, 12f),
             zoomRatio = 1.0f
@@ -354,8 +385,9 @@ class Camera2Controller(
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
         val jpegSizes = map.getOutputSizes(ImageFormat.JPEG) ?: emptyArray()
         val chosenJpeg = jpegSizes
-            .filter { it.width <= 4096 && it.height <= 3072 }
+            .filter { it.width <= 4096 && it.height <= 3072 && abs(it.width.toFloat() / it.height - 4f / 3f) < 0.15f }
             .maxByOrNull { it.width * it.height }
+            ?: jpegSizes.filter { it.width <= 4096 && it.height <= 3072 }.maxByOrNull { it.width * it.height }
             ?: jpegSizes.maxByOrNull { it.width * it.height }
             ?: Size(1920, 1440)
 
@@ -378,10 +410,19 @@ class Camera2Controller(
                 val cap = activeCapture ?: return@setOnImageAvailableListener
                 val rawBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 val oriented = rawBmp?.let { orientCapturedBitmap(it, cap.jpegOrientationDeg) }
+                var recycled = false
                 synchronized(this@Camera2Controller) {
-                    cap.jpegBitmap = oriented
+                    if (activeCapture?.id != cap.id || cap.finished) {
+                        recycled = true
+                    } else {
+                        cap.jpegBitmap = oriented
+                    }
                 }
-                maybeFinishCapture()
+                if (recycled) {
+                    oriented?.recycle()
+                } else {
+                    maybeFinishCapture()
+                }
             }, backgroundHandler)
         }
 
@@ -489,6 +530,7 @@ class Camera2Controller(
     }
 
     private fun updateRepeatingRequest() {
+        if (isAwaitingPrecapture) return
         val session = captureSession ?: return
         val builder = previewRequestBuilder ?: return
         val handler = backgroundHandler ?: return
@@ -537,9 +579,10 @@ class Camera2Controller(
                 builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, balancedShutter)
             }
             ExposureMode.AUTO -> {
-                val aeMode = when (currentFlashMode) {
-                    FlashMode.ON -> if (isStill) CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH else CaptureRequest.CONTROL_AE_MODE_ON
-                    FlashMode.AUTO -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
+                val aeMode = when {
+                    isFrontLens -> CaptureRequest.CONTROL_AE_MODE_ON
+                    currentFlashMode == FlashMode.ON -> CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+                    currentFlashMode == FlashMode.AUTO -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
                     else -> CaptureRequest.CONTROL_AE_MODE_ON
                 }
                 builder.set(CaptureRequest.CONTROL_AE_MODE, aeMode)
@@ -552,10 +595,9 @@ class Camera2Controller(
             }
         }
 
-        // Flash / Torch
+        // Flash / Torch (let AE drive flash firing on stills when AE_MODE_ON_*_FLASH is active)
         when (currentFlashMode) {
             FlashMode.TORCH -> builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
-            FlashMode.ON -> if (isStill && !isFrontLens) builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE) else builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
             else -> builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
         }
 
@@ -563,7 +605,7 @@ class Camera2Controller(
         builder.set(CaptureRequest.CONTROL_AE_LOCK, c.aeAfLocked)
         builder.set(CaptureRequest.CONTROL_AWB_LOCK, c.aeAfLocked)
 
-        // Manual White Balance Kelvin with identity COLOR_CORRECTION_TRANSFORM
+        // Manual White Balance Kelvin (reset COLOR_CORRECTION_MODE cleanly when returning to AWB)
         if (!c.isWbAuto) {
             builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
             builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
@@ -580,10 +622,11 @@ class Camera2Controller(
             )
         } else {
             builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+            builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST)
         }
 
         // Focus mode & persistent tap metering region
-        if (c.isFocusManual) {
+        if (c.isFocusManual && c.maxFocusDiopter > 0f) {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
             val diopter = c.focusDistance.coerceIn(0f, 1f) * c.maxFocusDiopter
             builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, diopter)
@@ -626,24 +669,36 @@ class Camera2Controller(
         }
     }
 
+    private fun postRepeatingUpdate() {
+        val handler = backgroundHandler
+        if (handler != null && Looper.myLooper() != handler.looper) {
+            handler.post { updateRepeatingRequest() }
+        } else {
+            updateRepeatingRequest()
+        }
+    }
+
     fun updateControls(transform: (ManualControlsState) -> ManualControlsState) {
         val wasLocked = _controls.value.aeAfLocked
         _controls.value = transform(_controls.value)
-        updateRepeatingRequest()
+        postRepeatingUpdate()
         if (wasLocked && !_controls.value.aeAfLocked) scheduleFocusReset()
     }
 
     private val focusReset = Runnable {
-        val c = _controls.value
-        if (lastMeteringRegions == null || c.aeAfLocked || c.isFocusManual) return@Runnable
-        lastMeteringRegions = null
-        val area = activeCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-            ?: return@Runnable
-        // Weight 0 clears the tapped region left on the reused request builder
-        val none = arrayOf(MeteringRectangle(area, MeteringRectangle.METERING_WEIGHT_DONT_CARE))
-        previewRequestBuilder?.set(CaptureRequest.CONTROL_AF_REGIONS, none)
-        previewRequestBuilder?.set(CaptureRequest.CONTROL_AE_REGIONS, none)
-        updateRepeatingRequest()
+        val handler = backgroundHandler ?: return@Runnable
+        handler.post {
+            val c = _controls.value
+            if (lastMeteringRegions == null || c.aeAfLocked || c.isFocusManual) return@post
+            lastMeteringRegions = null
+            val area = activeCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                ?: return@post
+            // Weight 0 clears the tapped region left on the reused request builder
+            val none = arrayOf(MeteringRectangle(area, MeteringRectangle.METERING_WEIGHT_DONT_CARE))
+            previewRequestBuilder?.set(CaptureRequest.CONTROL_AF_REGIONS, none)
+            previewRequestBuilder?.set(CaptureRequest.CONTROL_AE_REGIONS, none)
+            updateRepeatingRequest()
+        }
     }
 
     /** Tap-to-focus is temporary: return to continuous focus after a few seconds. */
@@ -654,7 +709,7 @@ class Camera2Controller(
 
     fun setFlashMode(mode: FlashMode) {
         currentFlashMode = mode
-        updateRepeatingRequest()
+        postRepeatingUpdate()
     }
 
     fun setMirrorFront(mirror: Boolean) {
@@ -667,50 +722,59 @@ class Camera2Controller(
 
     fun setStabilizationEnabled(enabled: Boolean) {
         stabilizationEnabled = enabled
-        updateRepeatingRequest()
+        postRepeatingUpdate()
     }
 
     fun tapToFocusAndMeter(normalizedX: Float, normalizedY: Float) {
-        val chars = activeCharacteristics ?: return
-        val session = captureSession ?: return
-        val builder = previewRequestBuilder ?: return
-        val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
         val handler = backgroundHandler ?: return
+        handler.post {
+            val chars = activeCharacteristics ?: return@post
+            val session = captureSession ?: return@post
+            val builder = previewRequestBuilder ?: return@post
+            val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return@post
 
-        // Transform view coordinates using real sensorOrientation & mirroring
-        val adjX = if (isFrontLens && mirrorFront) 1f - normalizedX else normalizedX
-        val (sx, sy) = when (sensorOrientation) {
-            90 -> normalizedY to (1f - adjX)
-            270 -> (1f - normalizedY) to adjX
-            180 -> (1f - adjX) to (1f - normalizedY)
-            else -> adjX to normalizedY
+            // Transform view coordinates using real sensorOrientation & mirroring
+            val adjX = if (isFrontLens && mirrorFront) 1f - normalizedX else normalizedX
+            val (sx, sy) = when (sensorOrientation) {
+                90 -> normalizedY to (1f - adjX)
+                270 -> (1f - normalizedY) to adjX
+                180 -> (1f - adjX) to (1f - normalizedY)
+                else -> adjX to normalizedY
+            }
+
+            // Account for digital zoom crop region so tapped point stays accurate at 2x-8x zoom
+            val z = _controls.value.zoomRatio.coerceAtLeast(1f)
+            val cropW = (activeArray.width() / z).toInt().coerceAtLeast(1)
+            val cropH = (activeArray.height() / z).toInt().coerceAtLeast(1)
+            val cropLeft = (activeArray.width() - cropW) / 2
+            val cropTop = (activeArray.height() - cropH) / 2
+
+            val cx = (cropLeft + sx * cropW).toInt().coerceIn(0, activeArray.width() - 1)
+            val cy = (cropTop + sy * cropH).toInt().coerceIn(0, activeArray.height() - 1)
+            val half = (min(cropW, cropH) * 0.08f).toInt().coerceAtLeast(16)
+            val rect = Rect(
+                (cx - half).coerceAtLeast(0),
+                (cy - half).coerceAtLeast(0),
+                (cx + half).coerceAtMost(activeArray.width()),
+                (cy + half).coerceAtMost(activeArray.height())
+            )
+            val region = arrayOf(MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX - 1))
+            lastMeteringRegions = region
+
+            _controls.update { it.copy(isFocusManual = false) }
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, region)
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, region)
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+
+            runCatching {
+                session.capture(builder.build(), null, handler)
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+                // Keeps the live ISO/shutter callback attached
+                updateRepeatingRequest()
+            }
+            scheduleFocusReset()
         }
-
-        val cx = (sx * activeArray.width()).toInt().coerceIn(0, activeArray.width() - 1)
-        val cy = (sy * activeArray.height()).toInt().coerceIn(0, activeArray.height() - 1)
-        val half = (min(activeArray.width(), activeArray.height()) * 0.08f).toInt()
-        val rect = Rect(
-            (cx - half).coerceAtLeast(0),
-            (cy - half).coerceAtLeast(0),
-            (cx + half).coerceAtMost(activeArray.width()),
-            (cy + half).coerceAtMost(activeArray.height())
-        )
-        val region = arrayOf(MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX - 1))
-        lastMeteringRegions = region
-
-        _controls.value = _controls.value.copy(isFocusManual = false)
-        builder.set(CaptureRequest.CONTROL_AF_REGIONS, region)
-        builder.set(CaptureRequest.CONTROL_AE_REGIONS, region)
-        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
-        builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
-
-        runCatching {
-            session.capture(builder.build(), null, handler)
-            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
-            // Keeps the live ISO/shutter callback attached
-            updateRepeatingRequest()
-        }
-        scheduleFocusReset()
     }
 
     fun capturePhoto(
@@ -722,6 +786,7 @@ class Camera2Controller(
         val jpegTarget = jpegReader?.surface ?: run { mainHandler.post { onResult(null) }; return }
         val handler = backgroundHandler ?: run { mainHandler.post { onResult(null) }; return }
 
+        val cap: PendingCapture
         synchronized(this) {
             if (activeCapture != null) {
                 mainHandler.post { onResult(null) }
@@ -729,7 +794,7 @@ class Camera2Controller(
             }
             val wantRaw = saveRawDng && rawReader != null
             val dngUri = if (wantRaw) mediaRepository.createDngOutputUri() else null
-            val cap = PendingCapture(
+            cap = PendingCapture(
                 id = ++captureCounter,
                 wantRaw = wantRaw && dngUri != null,
                 dngUri = dngUri,
@@ -742,40 +807,138 @@ class Camera2Controller(
             val timeout = Runnable { abortActiveCapture(cap.id) }
             captureTimeoutRunnable = timeout
             mainHandler.postDelayed(timeout, 8000L)
+        }
+
+        val needsFlashPrecapture = !isFrontLens &&
+            _controls.value.exposureMode == ExposureMode.AUTO &&
+            (currentFlashMode == FlashMode.ON || currentFlashMode == FlashMode.AUTO)
+
+        if (needsFlashPrecapture && previewRequestBuilder != null) {
+            runFlashPrecaptureThenCapture(device, session, jpegTarget, handler, cap)
+        } else {
+            handler.post { issueStillCapture(device, session, jpegTarget, handler, cap) }
+        }
+    }
+
+    private fun runFlashPrecaptureThenCapture(
+        device: CameraDevice,
+        session: CameraCaptureSession,
+        jpegTarget: Surface,
+        handler: Handler,
+        cap: PendingCapture
+    ) {
+        handler.post {
+            val builder = previewRequestBuilder ?: run {
+                issueStillCapture(device, session, jpegTarget, handler, cap)
+                return@post
+            }
+            var sawPrecapture = false
+            var framesSeen = 0
+            var fired = false
+
+            fun fireOnce() {
+                val stillActive: Boolean
+                synchronized(this) {
+                    if (fired) return
+                    fired = true
+                    isAwaitingPrecapture = false
+                    precaptureTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                    precaptureTimeoutRunnable = null
+                    stillActive = activeCapture?.id == cap.id && !cap.finished
+                }
+                if (!stillActive) return
+                runCatching {
+                    builder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE)
+                }
+                issueStillCapture(device, session, jpegTarget, handler, cap)
+                postRepeatingUpdate()
+            }
+
+            // 1.5s fallback so quirky HALs never stall capture waiting on AE_STATE
+            val preTimeout = Runnable { handler.post { fireOnce() } }
+            synchronized(this) {
+                if (activeCapture?.id != cap.id || cap.finished) return@post
+                isAwaitingPrecapture = true
+                precaptureTimeoutRunnable = preTimeout
+            }
+            mainHandler.postDelayed(preTimeout, 1500L)
+
+            val precapCallback = object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(
+                    s: CameraCaptureSession,
+                    request: CaptureRequest,
+                    result: TotalCaptureResult
+                ) {
+                    if (fired || activeCapture?.id != cap.id || cap.finished) return
+                    framesSeen++
+                    val aeState = result.get(CaptureResult.CONTROL_AE_STATE)
+                    if (aeState == CaptureResult.CONTROL_AE_STATE_PRECAPTURE) {
+                        sawPrecapture = true
+                    } else if (sawPrecapture && aeState != CaptureResult.CONTROL_AE_STATE_SEARCHING) {
+                        fireOnce()
+                    } else if (framesSeen >= 4 && (
+                        aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                            aeState == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
+                            aeState == CaptureResult.CONTROL_AE_STATE_LOCKED
+                        )
+                    ) {
+                        fireOnce()
+                    }
+                }
+            }
 
             runCatching {
-                val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-                builder.addTarget(jpegTarget)
-                if (cap.wantRaw) rawReader?.surface?.let { builder.addTarget(it) }
-                builder.set(CaptureRequest.JPEG_QUALITY, jpegQuality.toByte())
-                // Ask the HAL for unrotated pixels: some devices rotate and others only tag EXIF,
-                // so rotating once in orientCapturedBitmap() is the only consistent option.
-                builder.set(CaptureRequest.JPEG_ORIENTATION, 0)
-                applyControlsToBuilder(builder, isStill = true)
-
-                session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
-                    override fun onCaptureCompleted(
-                        session: CameraCaptureSession,
-                        request: CaptureRequest,
-                        result: TotalCaptureResult
-                    ) {
-                        synchronized(this@Camera2Controller) {
-                            if (activeCapture?.id == cap.id) cap.result = result
-                        }
-                        maybeFinishCapture()
-                    }
-
-                    override fun onCaptureFailed(
-                        session: CameraCaptureSession,
-                        request: CaptureRequest,
-                        failure: CaptureFailure
-                    ) {
-                        abortActiveCapture(cap.id)
-                    }
-                }, handler)
+                applyControlsToBuilder(builder, isStill = false)
+                builder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START)
+                session.capture(builder.build(), precapCallback, handler)
+                builder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE)
+                session.setRepeatingRequest(builder.build(), precapCallback, handler)
             }.onFailure {
-                abortActiveCapture(cap.id)
+                fireOnce()
             }
+        }
+    }
+
+    private fun issueStillCapture(
+        device: CameraDevice,
+        session: CameraCaptureSession,
+        jpegTarget: Surface,
+        handler: Handler,
+        cap: PendingCapture
+    ) {
+        if (activeCapture?.id != cap.id || cap.finished) return
+        runCatching {
+            val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+            builder.addTarget(jpegTarget)
+            if (cap.wantRaw) rawReader?.surface?.let { builder.addTarget(it) }
+            builder.set(CaptureRequest.JPEG_QUALITY, jpegQuality.toByte())
+            // Ask the HAL for unrotated pixels: some devices rotate and others only tag EXIF,
+            // so rotating once in orientCapturedBitmap() is the only consistent option.
+            builder.set(CaptureRequest.JPEG_ORIENTATION, 0)
+            applyControlsToBuilder(builder, isStill = true)
+
+            session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(
+                    session: CameraCaptureSession,
+                    request: CaptureRequest,
+                    result: TotalCaptureResult
+                ) {
+                    synchronized(this@Camera2Controller) {
+                        if (activeCapture?.id == cap.id) cap.result = result
+                    }
+                    maybeFinishCapture()
+                }
+
+                override fun onCaptureFailed(
+                    session: CameraCaptureSession,
+                    request: CaptureRequest,
+                    failure: CaptureFailure
+                ) {
+                    abortActiveCapture(cap.id)
+                }
+            }, handler)
+        }.onFailure {
+            abortActiveCapture(cap.id)
         }
     }
 
@@ -788,16 +951,27 @@ class Camera2Controller(
             if (cap.id != captureId || cap.finished) return
             cap.finished = true
             activeCapture = null
+            isAwaitingPrecapture = false
             captureTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
             captureTimeoutRunnable = null
+            precaptureTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            precaptureTimeoutRunnable = null
             cap.rawImage?.close()
             cap.rawImage = null
             bmpToRecycle = cap.jpegBitmap
+            cap.jpegBitmap = null
             orphanDng = cap.dngUri
             cb = cap.callback
         }
         bmpToRecycle?.recycle()
-        orphanDng?.let { mediaRepository.deleteMedia(it) }
+        if (orphanDng != null) {
+            val bg = backgroundHandler
+            if (bg != null) {
+                bg.post { mediaRepository.deleteMedia(orphanDng) }
+            } else {
+                Thread { mediaRepository.deleteMedia(orphanDng) }.start()
+            }
+        }
         cb?.let { mainHandler.post { it(null) } }
     }
 
@@ -854,9 +1028,15 @@ class Camera2Controller(
         mainHandler.post { cap.callback(bundle) }
     }
 
-    fun closeCamera() {
+    fun closeCamera(clearPending: Boolean = true) {
         _isReady.value = false
+        if (clearPending) pendingLensIdToOpen = null
         mainHandler.removeCallbacks(focusReset)
+        synchronized(this) {
+            precaptureTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            precaptureTimeoutRunnable = null
+            isAwaitingPrecapture = false
+        }
         activeCapture?.let { abortActiveCapture(it.id) }
         runCatching { captureSession?.close() }
         captureSession = null
@@ -866,12 +1046,21 @@ class Camera2Controller(
         cameraDevice = null
         if (dev != null) {
             isClosingCamera = true
-            runCatching { dev.close() }.onFailure { isClosingCamera = false }
+            runCatching { dev.close() }.onFailure {
+                isClosingCamera = false
+                runCatching { jpegReader?.close() }
+                jpegReader = null
+                runCatching { rawReader?.close() }
+                rawReader = null
+            }
+        } else if (isOpeningCamera) {
+            closeRequestedDuringOpen = true
+        } else {
+            runCatching { jpegReader?.close() }
+            jpegReader = null
+            runCatching { rawReader?.close() }
+            rawReader = null
         }
-        runCatching { jpegReader?.close() }
-        jpegReader = null
-        runCatching { rawReader?.close() }
-        rawReader = null
     }
 
     private fun kelvinToRggb(kelvin: Int): RggbChannelVector {

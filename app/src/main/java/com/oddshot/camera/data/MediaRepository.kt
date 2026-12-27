@@ -56,7 +56,9 @@ class MediaRepository(
         val tempFile = File(context.cacheDir, displayName)
         return try {
             tempFile.outputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(70, 100), out)
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(70, 100), out)) {
+                    "JPEG compression failed"
+                }
             }
             // Write camera EXIF metadata cleanly (rational shutter fraction, orientation, model)
             runCatching {
@@ -278,11 +280,19 @@ class MediaRepository(
         ExifHelper.applyExifOrientation(decoded, orientation)
     }.getOrNull()
 
-    fun loadVideoThumbnail(uri: Uri): Bitmap? = runCatching {
+    fun canReadUri(uri: Uri): Boolean = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { true } ?: false
+    }.getOrDefault(false)
+
+    fun loadVideoThumbnail(uri: Uri): Bitmap? {
         val mmr = MediaMetadataRetriever()
-        mmr.setDataSource(context, uri)
-        val frame = mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-        mmr.release()
-        frame
-    }.getOrNull()
+        return try {
+            mmr.setDataSource(context, uri)
+            mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
 }

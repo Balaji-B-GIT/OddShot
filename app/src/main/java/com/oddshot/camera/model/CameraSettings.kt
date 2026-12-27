@@ -138,7 +138,7 @@ data class ManualControlsState(
         if (!isShutterManual && exposureMode == ExposureMode.AUTO) return "AUTO"
         val sec = shutterSpeedNs / 1_000_000_000.0
         return if (sec >= 0.95) {
-            String.format("%.1fs", sec)
+            String.format(java.util.Locale.US, "%.1fs", sec)
         } else {
             val denom = (1.0 / sec).toInt().coerceAtLeast(1)
             "1/$denom"
@@ -147,16 +147,16 @@ data class ManualControlsState(
 
     fun formatIso(): String = if (!isIsoManual && exposureMode == ExposureMode.AUTO) "AUTO" else iso.toString()
 
-    fun formatWb(): String = if (isWbAuto && exposureMode == ExposureMode.AUTO) "AWB" else if (isWbAuto) "AWB" else "${whiteBalanceKelvin}K"
+    fun formatWb(): String = if (isWbAuto) "AWB" else "${whiteBalanceKelvin}K"
 
-    fun formatEv(): String = if (evCompensation == 0f) "0.0" else String.format("%+.1f", evCompensation)
+    fun formatEv(): String = if (evCompensation == 0f) "0.0" else String.format(java.util.Locale.US, "%+.1f", evCompensation)
 
     fun formatFocus(): String {
         if (!isFocusManual) return "AF"
         if (focusDistance <= 0.04f) return "∞"
         val minFocusCm = (100f / maxFocusDiopter.coerceAtLeast(1f)).coerceIn(5f, 50f)
         val meters = (minFocusCm / 100f / focusDistance.coerceAtLeast(0.05f)).coerceIn(minFocusCm / 100f, 10f)
-        return if (meters < 1.0f) "${(meters * 100).toInt()}cm" else String.format("%.1fm", meters)
+        return if (meters < 1.0f) "${(meters * 100).toInt()}cm" else String.format(java.util.Locale.US, "%.1fm", meters)
     }
 
     fun minFocusLabel(): String {

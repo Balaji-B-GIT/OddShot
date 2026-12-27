@@ -71,21 +71,25 @@ class SettingsRepository(context: Context) {
     fun saveCustomSkin(skin: CameraBodySkin) {
         // Never duplicate built-in studio presets into saved custom skins list
         if (CameraBodySkin.PRESETS.any { it.id == skin.id }) return
+        var snapshot: List<CameraBodySkin> = emptyList()
         _savedSkins.update { cur ->
             val list = cur.toMutableList()
             val idx = list.indexOfFirst { it.id == skin.id }
             if (idx >= 0) list[idx] = skin else list.add(0, skin)
-            persistSavedSkins(list)
+            snapshot = list
             list
         }
+        persistSavedSkins(snapshot)
     }
 
     fun deleteCustomSkin(id: String) {
+        var snapshot: List<CameraBodySkin> = emptyList()
         _savedSkins.update { cur ->
             val list = cur.filterNot { it.id == id }
-            persistSavedSkins(list)
+            snapshot = list
             list
         }
+        persistSavedSkins(snapshot)
     }
 
     private fun persistSavedSkins(list: List<CameraBodySkin>) {
@@ -95,23 +99,27 @@ class SettingsRepository(context: Context) {
     }
 
     fun addLut(meta: LutMetadata) {
+        var snapshot: List<LutMetadata> = emptyList()
         _luts.update { cur ->
             val list = cur.toMutableList()
             list.removeAll { it.id == meta.id }
             list.add(0, meta)
-            persistLuts(list)
+            snapshot = list
             list
         }
+        persistLuts(snapshot)
     }
 
     fun removeLut(id: String) {
         val target = _luts.value.firstOrNull { it.id == id }
         target?.let { runCatching { File(it.filePath).delete() } }
+        var snapshot: List<LutMetadata> = emptyList()
         _luts.update { cur ->
             val list = cur.filterNot { it.id == id }
-            persistLuts(list)
+            snapshot = list
             list
         }
+        persistLuts(snapshot)
         if (_preferences.value.activeLutId == id) {
             updatePreferences { it.copy(activeLutId = null) }
         }
@@ -123,19 +131,23 @@ class SettingsRepository(context: Context) {
             name = name.trim().ifBlank { "Untitled Preset" },
             recipe = recipe
         )
+        var snapshot: List<NamedPreset> = emptyList()
         _presets.update { cur ->
             val list = listOf(preset) + cur
-            persistPresets(list)
+            snapshot = list
             list
         }
+        persistPresets(snapshot)
     }
 
     fun deletePreset(id: String) {
+        var snapshot: List<NamedPreset> = emptyList()
         _presets.update { cur ->
             val list = cur.filterNot { it.id == id }
-            persistPresets(list)
+            snapshot = list
             list
         }
+        persistPresets(snapshot)
     }
 
     private fun persistPresets(list: List<NamedPreset>) {
@@ -155,12 +167,20 @@ class SettingsRepository(context: Context) {
     }
 
     fun toggleFavoriteMedia(uriString: String) {
+        val key = MediaKey.canonical(uriString)
+        val legacyKeys = MediaKey.variants(uriString).toSet()
+        var snapshot: Set<String> = emptySet()
         _favoriteMediaUris.update { cur ->
             val set = cur.toMutableSet()
-            if (!set.add(uriString)) set.remove(uriString)
-            prefs.edit().putStringSet(KEY_FAV_MEDIA, set).apply()
+            if (legacyKeys.any { it in set }) {
+                set.removeAll(legacyKeys)
+            } else {
+                set.add(key)
+            }
+            snapshot = set
             set
         }
+        prefs.edit().putStringSet(KEY_FAV_MEDIA, snapshot).apply()
     }
 
     fun saveRecipeForMedia(mediaKey: String, recipe: EditRecipe) =
@@ -178,6 +198,14 @@ class SettingsRepository(context: Context) {
 
     fun getOriginalPairUri(styledKey: String): String? = getMedia("orig_", styledKey)
 
+    fun isOriginalReferencedElsewhere(origUri: String, excludingStyledKey: String): Boolean {
+        val targetVariants = MediaKey.variants(origUri).toSet()
+        val excludedKeys = MediaKey.variants(excludingStyledKey).map { "orig_$it" }.toSet()
+        return prefs.all.any { (k, v) ->
+            k.startsWith("orig_") && k !in excludedKeys && (v as? String) in targetVariants
+        }
+    }
+
     private fun putMedia(prefix: String, mediaKey: String, value: String) {
         prefs.edit().putString(prefix + MediaKey.canonical(mediaKey), value).apply()
     }
@@ -190,11 +218,14 @@ class SettingsRepository(context: Context) {
         val editor = prefs.edit()
         keys.forEach { editor.remove("recipe_$it").remove("camtag_$it").remove("orig_$it") }
         editor.apply()
+        val keySet = keys.toSet()
+        var snapshot: Set<String> = emptySet()
         _favoriteMediaUris.update { cur ->
-            val set = cur - keys.toSet()
-            prefs.edit().putStringSet(KEY_FAV_MEDIA, set).apply()
+            val set = cur - keySet
+            snapshot = set
             set
         }
+        prefs.edit().putStringSet(KEY_FAV_MEDIA, snapshot).apply()
     }
 
     private fun savePreferences(p: AppPreferences) {

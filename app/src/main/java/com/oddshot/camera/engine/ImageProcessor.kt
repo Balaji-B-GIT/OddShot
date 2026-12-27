@@ -96,12 +96,12 @@ object ImageProcessor {
         val halfW = w * 0.5f
         val halfH = h * 0.5f
         val maxRad = sqrt(halfW * halfW + halfH * halfH).coerceAtLeast(1f)
-        val isMono = camera.isMonochrome || saturation <= 0.02f
-        val ndCut = if (recipe.lensType == LensType.ND_FILTER) 0.78f else 1.0f
+        val isMono = saturation <= 0.02f
+        val isNd = recipe.lensType == LensType.ND_FILTER
         val caStrength = camera.chromaticAberration * filmMix
         // "Original" must not add the film S-curve or lose a level to float truncation
         val isOriginal = camera.id == FilmCameraCatalog.ORIGINAL_ID
-        val sCurve = if (isOriginal) 0f else 0.28f
+        val sCurve = if (isOriginal) 0f else 0.28f * filmMix
         val roundBias = if (isOriginal) 0.5f else 0f
 
         // Process into separate outPixels array (prevents in-place CA scanline corruption!)
@@ -109,7 +109,7 @@ object ImageProcessor {
             val rowOff = y * w
             val scanFactor = if (camera.isVideoCamera && camera.scanlines > 0.01f) {
                 val s = (sin(y * 0.78539816) * 0.5 + 0.5).toFloat()
-                1f - camera.scanlines * 0.12f * s
+                1f - camera.scanlines * 0.12f * filmMix * s
             } else 1f
 
             for (x in 0 until w) {
@@ -136,9 +136,22 @@ object ImageProcessor {
                     }
                 }
 
-                r *= rGain * ndCut
-                g *= gGain * ndCut
-                b *= bGain * ndCut
+                r *= rGain
+                g *= gGain
+                b *= bGain
+
+                // ND filter 3-stop optical cut + gentle gamma curve (matches GLSL uLensMode == 4)
+                if (isNd) {
+                    r *= 0.72f
+                    g *= 0.72f
+                    b *= 0.72f
+                    val pr = r.coerceAtLeast(0.0001f).pow(1.12f)
+                    val pg = g.coerceAtLeast(0.0001f).pow(1.12f)
+                    val pb = b.coerceAtLeast(0.0001f).pow(1.12f)
+                    r += (pr - r) * 0.65f
+                    g += (pg - g) * 0.65f
+                    b += (pb - b) * 0.65f
+                }
 
                 // Gentle HDR highlight recovery + shadow lift
                 if (hdr > 0.01f) {
@@ -167,7 +180,7 @@ object ImageProcessor {
                     b = lum + (b - lum) * saturation
                 }
 
-                // Filmic contrast + gentle S-curve
+                // Filmic contrast + gentle S-curve (scaled by filmMix so 0% leaves contrast untouched)
                 r = ((r - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
                 g = ((g - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
                 b = ((b - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
@@ -190,10 +203,10 @@ object ImageProcessor {
                     b = b * (1f - fade) + fade * 0.80f
                 }
 
-                // Organic multi-tone grain (stronger in midtones)
+                // Organic triangular silver-halide grain (matches GLSL grain formula)
                 if (grain > 0.005f) {
                     val midMask = 1f - abs(postLum - 0.5f) * 1.15f
-                    val noise = (rng.nextFloat() - 0.5f) * grain * 0.48f * midMask.coerceIn(0.35f, 1.0f)
+                    val noise = (rng.nextFloat() + rng.nextFloat() - 1f) * grain * 0.14f * midMask.coerceIn(0.32f, 1.0f)
                     r += noise
                     g += noise
                     b += noise
@@ -204,14 +217,14 @@ object ImageProcessor {
                     r *= scanFactor; g *= scanFactor; b *= scanFactor
                 }
 
-                // Blend film stock intensity vs raw
-                r = rawR + (r.coerceIn(0f, 1f) - rawR) * filmMix
-                g = rawG + (g.coerceIn(0f, 1f) - rawG) * filmMix
-                b = rawB + (b.coerceIn(0f, 1f) - rawB) * filmMix
+                // Film stock defaults are already scaled by filmMix; keep user overrides, EV, HDR & gel active at 0%
+                r = r.coerceIn(0f, 1f)
+                g = g.coerceIn(0f, 1f)
+                b = b.coerceIn(0f, 1f)
 
-                // 3D LUT trilinear grading (after film intensity blend — matches GLSL!)
+                // 3D LUT trilinear grading (same order as GLSL)
                 if (lut != null && lutMix > 0.001f) {
-                    lut.sample(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f), lutOut)
+                    lut.sample(r, g, b, lutOut)
                     r = r + (lutOut[0] - r) * lutMix
                     g = g + (lutOut[1] - g) * lutMix
                     b = b + (lutOut[2] - b) * lutMix
@@ -584,31 +597,37 @@ object ImageProcessor {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
         }
-        val a = (strength * 175).toInt().coerceIn(0, 200)
-        val hClamped = hue.coerceIn(0f, 1f)
-        val c1 = when {
-            hClamped > 0.6f -> Color.argb(a, 255, 76, 170)
-            hClamped > 0.2f -> Color.argb(a, 255, 168, 42)
-            else -> Color.argb(a, 255, 86, 20)
-        }
-        val c2 = Color.argb((a * 0.52f).toInt(), 255, 200, 68)
-        val flipX = (seed % 2 == 1)
-        val cx1 = if (flipX) w * 0.96f else w * 0.04f
-        val cy1 = h * (0.14f + ((seed * 23) % 60) / 100f)
+        val ls = abs(seed).toFloat()
+        fun fract(v: Float): Float = v - floor(v)
+        val flipX = fract(ls * 0.37f) > 0.5f
+        val cx1 = w * (if (flipX) 0.96f else 0.04f)
+        val cy1 = h * (0.14f + fract(ls * 0.23f) * 0.65f)
         val cx2 = w - cx1
         val cy2 = h - cy1
 
+        val hNorm = hue.coerceIn(0f, 1f)
+        val (lr, lg, lb) = if (hNorm < 0.5f) {
+            val t = hNorm * 2f
+            Triple(1f, 0.34f + (0.68f - 0.34f) * t, 0.08f + (0.16f - 0.08f) * t)
+        } else {
+            val t = (hNorm - 0.5f) * 2f
+            Triple(1f, 0.68f + (0.28f - 0.68f) * t, 0.16f + (0.64f - 0.16f) * t)
+        }
+        val a = (strength * 0.72f * 255f).toInt().coerceIn(0, 220)
+        val c1 = Color.argb(a, (lr * 255).toInt(), (lg * 255).toInt(), (lb * 255).toInt())
+        val c2 = Color.argb((a * 0.42f).toInt(), (lr * 255).toInt(), (lg * 255).toInt(), (lb * 255).toInt())
+
         paint.shader = RadialGradient(
-            cx1, cy1, max(w, h) * 0.72f,
-            intArrayOf(c1, c2, Color.TRANSPARENT),
-            floatArrayOf(0f, 0.35f, 1f),
+            cx1, cy1, max(w, h) * 0.85f,
+            intArrayOf(c1, Color.TRANSPARENT),
+            floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
 
         paint.shader = RadialGradient(
-            cx2, cy2, max(w, h) * 0.52f,
-            intArrayOf(Color.argb((a * 0.42f).toInt(), 255, 128, 40), Color.TRANSPARENT),
+            cx2, cy2, max(w, h) * 0.75f,
+            intArrayOf(c2, Color.TRANSPARENT),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP
         )
@@ -617,26 +636,14 @@ object ImageProcessor {
 
     private fun drawDustAndScratches(canvas: Canvas, w: Int, h: Int, strength: Float, rng: Random) {
         val speckPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb((strength * 150).toInt().coerceIn(0, 180), 245, 238, 224)
+            color = Color.argb((strength * 0.42f * 255f).toInt().coerceIn(0, 140), 242, 235, 220)
         }
-        val specks = (strength * 38).toInt().coerceIn(4, 55)
+        val specks = (strength * 34).toInt().coerceIn(4, 48)
         for (i in 0 until specks) {
             val sx = rng.nextFloat() * w
             val sy = rng.nextFloat() * h
-            val r = max(1f, min(w, h) * (0.0012f + rng.nextFloat() * 0.0028f))
+            val r = max(1f, min(w, h) * (0.0012f + rng.nextFloat() * 0.0024f))
             canvas.drawCircle(sx, sy, r, speckPaint)
-        }
-        val scratchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb((strength * 65).toInt().coerceIn(0, 90), 238, 232, 220)
-            strokeWidth = max(1f, w * 0.0012f)
-            style = Paint.Style.STROKE
-        }
-        val scratches = (strength * 3).toInt().coerceIn(0, 4)
-        for (i in 0 until scratches) {
-            val sx = rng.nextFloat() * w
-            val sy = rng.nextFloat() * h * 0.4f
-            val len = h * (0.18f + rng.nextFloat() * 0.45f)
-            canvas.drawLine(sx, sy, sx + (rng.nextFloat() - 0.5f) * 18f, sy + len, scratchPaint)
         }
     }
 
@@ -748,8 +755,8 @@ object ImageProcessor {
                 textSize = railH * 0.20f
                 typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             }
-            val fNum = frameNumber.coerceIn(1, 36)
-            canvas.drawText("▶ %02dA   ${chinText ?: "ODDSHOT"}".format(fNum), left.toFloat() + 12f, railH * 0.19f, edgePaint)
+            val fNum = ((frameNumber - 1).coerceAtLeast(0) % 36) + 1
+            canvas.drawText("▶ %02dA   ${chinText ?: "ODDSHOT"}".format(java.util.Locale.US, fNum), left.toFloat() + 12f, railH * 0.19f, edgePaint)
         } else if (!chinText.isNullOrBlank()) {
             val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(120, 48, 44, 38)

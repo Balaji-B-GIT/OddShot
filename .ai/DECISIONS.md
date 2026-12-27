@@ -46,3 +46,10 @@
 - **Date:** 2026-12-27 · **By:** `[User]` / `[Antigravity]`
 - **Decision:** Remove the top-left `A ↔ M` Pro toggle puck from the viewfinder (replaced with a non-Pro **Film Filters** puck to preserve the 2-puck visual balance). Pro / Manual mode is toggled **only** inside `SettingsSheet`. While Pro mode is off (`!proModeEnabled`), the shutter wheel and `scrubParam` must **never** switch `exposureMode` to `S`, `I`, or `M` or disable AWB — `DialAssignment.effectiveFor(false)` maps `SHUTTER`, `ISO`, and `WHITE_BALANCE` safely back to `EV`. Double Exposure and Half-Frame remain hidden for simplicity.
 - **Why:** Keeps the main camera screen strictly simple and beginner-friendly with zero accidental jumps into manual exposure modes.
+
+## ADR-010: Single-Scaled `filmIntensity` & OddShot-Own UI Naming (`v1.4.0-rc1`)
+- **Date:** 2026-12-27 · **By:** `[User]` / `[Claude Code]` / `[Antigravity]`
+- **Decision:**
+  1. `filmIntensity` (`0..1`) scales **only** the film stock's default look (including `sCurve` and monochrome stocks via effective saturation). There is **no** second final `mix(raw, graded, filmIntensity)`. User sliders/overrides (`exposure`, `contrast`, `saturation`, `temperature`, `tint`, `fade`, `grain >= 0`, `halation >= 0`, `vignette >= 0`, `lightLeak >= 0`, `hdrRecovery`, `flashGelColor`, `dustScratches`, `lutIntensity`, `lensType`) remain active at `0%`.
+  2. All user-visible UI strings use OddShot's own naming (no `DAZZ`, `!Camera`, or `Not Boring` in UI copy).
+- **Why:** Fixes double-attenuation (`filmMix²`) preview/export mismatch, keeps Photo Lab adjustments predictable at 0% film strength, and gives OddShot its own clean brand voice.

@@ -84,10 +84,16 @@ fun PhotoLabScreen(
         recipe = next
     }
 
+    fun snapshotUndo() {
+        if (undoStack.lastOrNull() == recipe) return
+        undoStack = (undoStack + recipe).takeLast(20)
+        redoStack = emptyList()
+    }
+
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var previewSource by remember { mutableStateOf<Bitmap?>(null) }
     var processedBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var sourceDateMs by remember(sourceUri) { mutableStateOf(System.currentTimeMillis()) }
+    var sourceDateMs by remember(sourceUri) { mutableLongStateOf(System.currentTimeMillis()) }
     var comparingOriginal by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
     var lastExportedUri by remember { mutableStateOf<Uri?>(null) }
@@ -504,6 +510,7 @@ fun PhotoLabScreen(
                             label = "Style Intensity",
                             valueText = "${(recipe.filmIntensity * 100).toInt()}%",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(filmIntensity = it) },
                             onTick = onTick
                         )
@@ -532,6 +539,7 @@ fun PhotoLabScreen(
                                 label = "LUT Intensity",
                                 valueText = "${(recipe.lutIntensity * 100).toInt()}%",
                                 accentColor = accent,
+                                onGestureStart = ::snapshotUndo,
                                 onValueChange = { recipe = recipe.copy(lutIntensity = it) },
                                 onTick = onTick
                             )
@@ -543,8 +551,9 @@ fun PhotoLabScreen(
                             value = recipe.exposure,
                             valueRange = -2f..2f,
                             label = "Exposure",
-                            valueText = String.format("%+.2f EV", recipe.exposure),
+                            valueText = String.format(java.util.Locale.US, "%+.2f EV", recipe.exposure),
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(exposure = it) },
                             onTick = onTick
                         )
@@ -554,6 +563,7 @@ fun PhotoLabScreen(
                             label = "HDR Highlight Recovery",
                             valueText = "${(recipe.hdrRecovery * 100).toInt()}%",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(hdrRecovery = it) },
                             onTick = onTick
                         )
@@ -563,6 +573,7 @@ fun PhotoLabScreen(
                             label = "Contrast",
                             valueText = "${(recipe.contrast * 100).toInt()}",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(contrast = it) },
                             onTick = onTick
                         )
@@ -572,6 +583,7 @@ fun PhotoLabScreen(
                             label = "Saturation",
                             valueText = "${(recipe.saturation * 100).toInt()}",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(saturation = it) },
                             onTick = onTick
                         )
@@ -581,6 +593,7 @@ fun PhotoLabScreen(
                             label = "Temperature (Warm / Cool)",
                             valueText = "${(recipe.temperature * 100).toInt()}",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(temperature = it) },
                             onTick = onTick
                         )
@@ -590,6 +603,7 @@ fun PhotoLabScreen(
                             label = "Tint (Green / Magenta)",
                             valueText = "${(recipe.tint * 100).toInt()}",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(tint = it) },
                             onTick = onTick
                         )
@@ -609,7 +623,11 @@ fun PhotoLabScreen(
                                 text = "SHUFFLE LEAK",
                                 active = false,
                                 skin = skin,
-                                onClick = { pushRecipe(recipe.copy(leakSeed = recipe.leakSeed + 1, lightLeak = (if (recipe.lightLeak > 0f) recipe.lightLeak else 0.35f))); onTick() },
+                                onClick = {
+                                    val effLeak = if (recipe.lightLeak >= 0f) recipe.lightLeak else FilmCameraCatalog.byId(recipe.filmCameraId).lightLeakStrength
+                                    pushRecipe(recipe.copy(leakSeed = recipe.leakSeed + 1, lightLeak = if (effLeak > 0f) effLeak else 0.35f))
+                                    onTick()
+                                },
                                 height = 28.dp
                             )
                         }
@@ -619,6 +637,7 @@ fun PhotoLabScreen(
                             label = "Natural Film Grain",
                             valueText = "${((grainVal / 0.65f) * 100).toInt()}%",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(grain = it, removeGrain = false) },
                             onTick = onTick
                         )
@@ -629,6 +648,7 @@ fun PhotoLabScreen(
                             label = "Halation Bloom",
                             valueText = "${((halVal / 0.8f) * 100).toInt()}%",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(halation = it) },
                             onTick = onTick
                         )
@@ -638,6 +658,7 @@ fun PhotoLabScreen(
                             label = "Lifted Blacks (Fade)",
                             valueText = "${((recipe.fade / 0.38f) * 100).toInt()}%",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(fade = it) },
                             onTick = onTick
                         )
@@ -648,6 +669,7 @@ fun PhotoLabScreen(
                             label = "Vignette",
                             valueText = "${((vigVal / 0.85f) * 100).toInt()}%",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(vignette = it) },
                             onTick = onTick
                         )
@@ -658,15 +680,17 @@ fun PhotoLabScreen(
                             label = "Light Leak",
                             valueText = "${((leakVal / 0.8f) * 100).toInt()}%",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(lightLeak = it) },
                             onTick = onTick
                         )
                         TactileSlider(
                             value = recipe.dustScratches,
                             valueRange = 0f..1f,
-                            label = "Dust & Hairlines",
+                            label = "Dust & Specks",
                             valueText = "${(recipe.dustScratches * 100).toInt()}%",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(dustScratches = it) },
                             onTick = onTick
                         )
@@ -676,6 +700,7 @@ fun PhotoLabScreen(
                             label = "Sharpen",
                             valueText = "${((recipe.sharpen / 0.6f) * 100).toInt()}%",
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(sharpen = it) },
                             onTick = onTick
                         )
@@ -708,8 +733,9 @@ fun PhotoLabScreen(
                             value = recipe.rotationDegrees,
                             valueRange = -25f..25f,
                             label = "Horizon Straighten (Auto-Crop)",
-                            valueText = String.format("%+.1f°", recipe.rotationDegrees),
+                            valueText = String.format(java.util.Locale.US, "%+.1f°", recipe.rotationDegrees),
                             accentColor = accent,
+                            onGestureStart = ::snapshotUndo,
                             onValueChange = { recipe = recipe.copy(rotationDegrees = it) },
                             onTick = onTick
                         )

@@ -63,4 +63,35 @@ class LutParserTest {
         val result = LutParser.parse(ByteArrayInputStream(huge.toByteArray()), "huge", "Huge")
         assertEquals("LUT has too many entries.", result.exceptionOrNull()?.message)
     }
+
+    @Test
+    fun rejectsNonFiniteEntriesAndInvalidDomain() {
+        val nanCube = """
+            LUT_3D_SIZE 2
+            NaN 0.0 0.0
+            1.0 0.0 0.0
+            0.0 1.0 0.0
+            1.0 1.0 0.0
+            0.0 0.0 1.0
+            1.0 0.0 1.0
+            0.0 1.0 1.0
+            1.0 1.0 1.0
+        """.trimIndent()
+        assertTrue(LutParser.parse(ByteArrayInputStream(nanCube.toByteArray()), "nan", "NaN").isFailure)
+
+        val badDomain = """
+            LUT_3D_SIZE 2
+            DOMAIN_MIN 1.0 0.0 0.0
+            DOMAIN_MAX 0.5 1.0 1.0
+            0.0 0.0 0.0
+            1.0 0.0 0.0
+            0.0 1.0 0.0
+            1.0 1.0 0.0
+            0.0 0.0 1.0
+            1.0 0.0 1.0
+            0.0 1.0 1.0
+            1.0 1.0 1.0
+        """.trimIndent()
+        assertTrue(LutParser.parse(ByteArrayInputStream(badDomain.toByteArray()), "dom", "Dom").isFailure)
+    }
 }

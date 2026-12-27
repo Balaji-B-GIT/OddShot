@@ -1274,10 +1274,12 @@ fun TactileSlider(
     accentColor: Color,
     onValueChange: (Float) -> Unit,
     onTick: () -> Unit = {},
+    onGestureStart: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val curValueChange by rememberUpdatedState(onValueChange)
     val curTick by rememberUpdatedState(onTick)
+    val curGestureStart by rememberUpdatedState(onGestureStart)
     val density = LocalDensity.current
     val padPx = with(density) { 14.dp.toPx() }
 
@@ -1321,12 +1323,15 @@ fun TactileSlider(
                         val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
                         val frac = ((pos.x - padPx) / usable).coerceIn(0f, 1f)
                         val mapped = valueRange.start + frac * (valueRange.endInclusive - valueRange.start)
+                        curGestureStart()
                         curValueChange(mapped)
                         curTick()
                     }
                 }
                 .pointerInput(valueRange) {
-                    detectDragGestures { change, _ ->
+                    detectDragGestures(
+                        onDragStart = { curGestureStart() }
+                    ) { change, _ ->
                         change.consume()
                         val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
                         val frac = ((change.position.x - padPx) / usable).coerceIn(0f, 1f)

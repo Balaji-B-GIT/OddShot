@@ -153,7 +153,7 @@ fun ViewfinderScreen(
         }
     }
 
-    // Keep SettingsSheet's Pro/Manual toggle in sync with the physical A ↔ M puck
+    // Keep SettingsSheet's Pro / Manual toggle in sync with Camera2 exposure mode
     LaunchedEffect(prefs.proModeEnabled) {
         val wantManual = prefs.proModeEnabled
         if (wantManual != controls.isManualMode) {
@@ -254,7 +254,7 @@ fun ViewfinderScreen(
             "EV" -> {
                 cameraController.updateControls { c ->
                     val next = (c.evCompensation + step * 0.25f).coerceIn(-3f, 3f)
-                    showDialHud("EV ${String.format("%+.2f", next)}", "Exposure", accent)
+                    showDialHud("EV ${String.format(java.util.Locale.US, "%+.2f", next)}", "Exposure", accent)
                     c.copy(evCompensation = next)
                 }
             }
@@ -291,14 +291,14 @@ fun ViewfinderScreen(
             }
             "GRAIN" -> {
                 val cur = settings.preferences.value.filmIntensity
-                val next = (cur + step * 0.08f).coerceIn(0f, 1.5f)
+                val next = (cur + step * 0.08f).coerceIn(0f, 1.0f)
                 settings.updatePreferences { it.copy(filmIntensity = next) }
                 showDialHud("${(next * 100).toInt()}%", "Film Strength", accent)
             }
             "ZOOM" -> {
                 cameraController.updateControls { c ->
                     val nextZ = (c.zoomRatio + step * 0.15f).coerceIn(c.minZoom, c.maxZoom)
-                    showDialHud(String.format("%.1f×", nextZ), "Digital Zoom", accent)
+                    showDialHud(String.format(java.util.Locale.US, "%.1f×", nextZ), "Digital Zoom", accent)
                     c.copy(zoomRatio = nextZ)
                 }
             }
@@ -404,10 +404,11 @@ fun ViewfinderScreen(
 
                 scope.launch(Dispatchers.Default) {
                     var savedUri: Uri? = null
+                    var origUri: Uri? = null
                     var thumb: Bitmap? = null
                     var filterFailed = false
                     try {
-                        val origUri = if (prefs.saveOriginalPair) {
+                        origUri = if (prefs.saveOriginalPair) {
                             mediaRepository.saveJpeg(
                                 bitmap = prevFrame ?: bundle.bitmap,
                                 tag = "ODDSHOT_ORIG",
@@ -454,31 +455,39 @@ fun ViewfinderScreen(
                             }
                         }
 
-                        savedUri = mediaRepository.saveJpeg(
-                            bitmap = processed,
-                            tag = "ODDSHOT_${activeCamera.code.replace(" ", "")}",
-                            quality = prefs.jpegQuality,
-                            iso = bundle.iso,
-                            shutterNs = bundle.shutterNs,
-                            cameraLabel = activeCamera.code
-                        )
+                        try {
+                            savedUri = mediaRepository.saveJpeg(
+                                bitmap = processed,
+                                tag = "ODDSHOT_${activeCamera.code.replace(" ", "")}",
+                                quality = prefs.jpegQuality,
+                                iso = bundle.iso,
+                                shutterNs = bundle.shutterNs,
+                                cameraLabel = activeCamera.code
+                            )
 
-                        savedUri?.let { uri ->
-                            settings.saveRecipeForMedia(uri.toString(), recipe)
-                            // Two-shot modes only keep frame 1 as the original, so it cannot rebuild them
-                            if (origUri != null && prevFrame == null) {
-                                settings.saveOriginalPairUri(uri.toString(), origUri.toString())
+                            savedUri?.let { uri ->
+                                settings.saveRecipeForMedia(uri.toString(), recipe)
+                                // Two-shot modes only keep frame 1 as the original, so it cannot rebuild them
+                                if (origUri != null && prevFrame == null) {
+                                    settings.saveOriginalPairUri(uri.toString(), origUri.toString())
+                                }
+                            } ?: run {
+                                origUri?.let { orphan ->
+                                    runCatching { mediaRepository.deleteMedia(orphan) }
+                                    origUri = null
+                                }
                             }
-                        }
 
-                        val thumbScale = 200f / maxOf(processed.width, processed.height).coerceAtLeast(1)
-                        thumb = Bitmap.createScaledBitmap(
-                            processed,
-                            (processed.width * thumbScale).toInt().coerceAtLeast(1),
-                            (processed.height * thumbScale).toInt().coerceAtLeast(1),
-                            true
-                        )
-                        processed.recycle()
+                            val thumbScale = 200f / maxOf(processed.width, processed.height).coerceAtLeast(1)
+                            thumb = Bitmap.createScaledBitmap(
+                                processed,
+                                (processed.width * thumbScale).toInt().coerceAtLeast(1),
+                                (processed.height * thumbScale).toInt().coerceAtLeast(1),
+                                true
+                            )
+                        } finally {
+                            if (!processed.isRecycled) processed.recycle()
+                        }
                     } catch (t: Throwable) {
                         // Includes OutOfMemoryError. Never lose the shot over a filter.
                         Log.e("OddShot", "Processing failed", t)
@@ -495,6 +504,9 @@ fun ViewfinderScreen(
                                     )
                                 }.getOrNull()
                             }.lastOrNull()
+                            if (savedUri == null) {
+                                origUri?.let { orphan -> runCatching { mediaRepository.deleteMedia(orphan) } }
+                            }
                         }
                     }
                     bundle.bitmap.recycle()
@@ -867,11 +879,28 @@ fun ViewfinderScreen(
                                 onClick = {
                                     lastSavedUri?.let { u ->
                                         scope.launch {
-                                            withContext(Dispatchers.IO) { mediaRepository.deleteMedia(u) }
-                                            reviewToastVisible = false
-                                            lastSavedUri = null
-                                            lastThumb = null
-                                            Toast.makeText(context, "Trashed", Toast.LENGTH_SHORT).show()
+                                            val key = u.toString()
+                                            val orig = settings.getOriginalPairUri(key)
+                                            val deleted = withContext(Dispatchers.IO) { mediaRepository.deleteMedia(u) }
+                                            if (deleted) {
+                                                val sameUri = orig != null &&
+                                                    com.oddshot.camera.util.MediaKey.canonical(orig) ==
+                                                    com.oddshot.camera.util.MediaKey.canonical(key)
+                                                if (orig != null && !sameUri &&
+                                                    !settings.isOriginalReferencedElsewhere(orig, excludingStyledKey = key)
+                                                ) {
+                                                    withContext(Dispatchers.IO) {
+                                                        runCatching { mediaRepository.deleteMedia(Uri.parse(orig)) }
+                                                    }
+                                                }
+                                                settings.cleanupMediaMetadata(key)
+                                                reviewToastVisible = false
+                                                lastSavedUri = null
+                                                lastThumb = null
+                                                Toast.makeText(context, "Trashed", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "Couldn't delete photo", Toast.LENGTH_SHORT).show()
+                                            }
                                         }
                                     }
                                 },

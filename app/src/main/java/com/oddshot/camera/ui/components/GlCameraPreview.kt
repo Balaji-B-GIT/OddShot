@@ -92,13 +92,16 @@ fun GlCameraPreview(
 
     // Properly pause/resume GLSurfaceView AND re-open Camera2 on ON_RESUME!
     DisposableEffect(lifecycleOwner) {
+        var glPaused = false
         val obs = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
+                    glPaused = false
                     glViewRef.value?.onResume()
                     curResume()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
+                    glPaused = true
                     glViewRef.value?.onPause()
                 }
                 else -> Unit
@@ -107,13 +110,24 @@ fun GlCameraPreview(
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(obs)
+            mainHandler.removeCallbacksAndMessages(null)
             val glView = glViewRef.value
             val renderer = rendererHolder.value
-            if (glView != null && renderer != null) {
-                glView.queueEvent { renderer.release() }
+            if (glView != null && renderer != null && !glPaused) {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                glView.queueEvent {
+                    try {
+                        renderer.release()
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                runCatching { latch.await(150L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                renderer.releaseNonGl()
                 glView.onPause()
             } else {
-                renderer?.release()
+                renderer?.releaseNonGl()
+                glView?.onPause()
             }
             curDestroyed()
         }
@@ -220,7 +234,7 @@ private class OddShotGlRenderer(
     private var oesTexId = 0
     private var lutTexId = 0
     private var doubleExpTexId = 0
-    private var surfaceTexture: SurfaceTexture? = null
+    @Volatile private var surfaceTexture: SurfaceTexture? = null
     private val texMatrix = FloatArray(16)
     private var viewWidth = 1
     private var viewHeight = 1
@@ -273,15 +287,16 @@ private class OddShotGlRenderer(
     private var locAspect = -1
 
     @Volatile private var pendingLutBitmap: Bitmap? = null
-    private var lutNeedsUpload = false
+    @Volatile private var lutNeedsUpload = false
     private var lastLutRef: Bitmap? = null
 
     @Volatile private var pendingDoubleExpBitmap: Bitmap? = null
-    private var doubleExpNeedsUpload = false
+    @Volatile private var doubleExpNeedsUpload = false
     private var lastDoubleExpRef: Bitmap? = null
 
     private var readBuffer: ByteBuffer? = null
-    private var histBitmap: Bitmap? = null
+    private var histPixels: IntArray? = null
+    @Volatile private var histBitmap: Bitmap? = null
 
     private val quadCoords = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
     private val texCoords = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
@@ -306,9 +321,29 @@ private class OddShotGlRenderer(
         }
     }
 
-    fun release() {
+    @Synchronized
+    fun releaseNonGl() {
         runCatching { surfaceTexture?.release() }
         surfaceTexture = null
+        histPixels = null
+        readBuffer = null
+    }
+
+    fun release() {
+        releaseNonGl()
+        histBitmap?.let { if (!it.isRecycled) it.recycle() }
+        histBitmap = null
+        if (program != 0) {
+            runCatching { GLES20.glDeleteProgram(program) }
+            program = 0
+        }
+        val toDelete = intArrayOf(oesTexId, lutTexId, doubleExpTexId).filter { it != 0 }.toIntArray()
+        if (toDelete.isNotEmpty()) {
+            runCatching { GLES20.glDeleteTextures(toDelete.size, toDelete, 0) }
+        }
+        oesTexId = 0
+        lutTexId = 0
+        doubleExpTexId = 0
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -376,6 +411,7 @@ private class OddShotGlRenderer(
         locShowPeaking = GLES20.glGetUniformLocation(p, "uShowPeaking")
         locPeakingColor = GLES20.glGetUniformLocation(p, "uPeakingColor")
         locDoubleExpAlpha = GLES20.glGetUniformLocation(p, "uDoubleExpAlpha")
+        locDoubleExpAspect = GLES20.glGetUniformLocation(p, "uDoubleExpAspect")
         locFlashGel = GLES20.glGetUniformLocation(p, "uFlashGel")
         locFlashGelStrength = GLES20.glGetUniformLocation(p, "uFlashGelStrength")
         locHdrAmount = GLES20.glGetUniformLocation(p, "uHdrAmount")
@@ -478,26 +514,45 @@ private class OddShotGlRenderer(
         GLES20.glDisableVertexAttribArray(locPos)
         GLES20.glDisableVertexAttribArray(locTex)
 
-        // Throttled live histogram readback reusing a single 64x64 Bitmap (zero GC churn)
+        // Throttled full-frame 3x3 grid histogram readback reusing a single 48x48 Bitmap (zero GC churn)
         frameCounter++
         if (sampleHistogram && frameCounter % 15 == 0 && viewWidth >= 64 && viewHeight >= 64) {
-            val s = 64
-            val buf = readBuffer ?: ByteBuffer.allocateDirect(s * s * 4).order(ByteOrder.nativeOrder()).also {
+            val patch = 16
+            val grid = 3
+            val total = patch * grid // 48x48
+            val buf = readBuffer ?: ByteBuffer.allocateDirect(patch * patch * 4).order(ByteOrder.nativeOrder()).also {
                 readBuffer = it
             }
-            buf.rewind()
-            GLES20.glReadPixels(
-                (viewWidth - s) / 2,
-                (viewHeight - s) / 2,
-                s, s,
-                GLES20.GL_RGBA,
-                GLES20.GL_UNSIGNED_BYTE,
-                buf
-            )
-            val bmp = histBitmap?.takeIf { !it.isRecycled && it.width == s && it.height == s }
-                ?: Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888).also { histBitmap = it }
-            buf.rewind()
-            bmp.copyPixelsFromBuffer(buf)
+            val pixels = histPixels ?: IntArray(total * total).also { histPixels = it }
+            for (gy in 0 until grid) {
+                val py = (((gy + 0.5f) / grid) * viewHeight - patch * 0.5f)
+                    .toInt().coerceIn(0, (viewHeight - patch).coerceAtLeast(0))
+                for (gx in 0 until grid) {
+                    val px = (((gx + 0.5f) / grid) * viewWidth - patch * 0.5f)
+                        .toInt().coerceIn(0, (viewWidth - patch).coerceAtLeast(0))
+                    buf.rewind()
+                    GLES20.glReadPixels(
+                        px, py, patch, patch,
+                        GLES20.GL_RGBA,
+                        GLES20.GL_UNSIGNED_BYTE,
+                        buf
+                    )
+                    buf.rewind()
+                    for (row in 0 until patch) {
+                        val dstRow = (gy * patch + row) * total + gx * patch
+                        for (col in 0 until patch) {
+                            val r = buf.get().toInt() and 0xFF
+                            val g = buf.get().toInt() and 0xFF
+                            val b = buf.get().toInt() and 0xFF
+                            buf.get() // alpha
+                            pixels[dstRow + col] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                        }
+                    }
+                }
+            }
+            val bmp = histBitmap?.takeIf { !it.isRecycled && it.width == total && it.height == total }
+                ?: Bitmap.createBitmap(total, total, Bitmap.Config.ARGB_8888).also { histBitmap = it }
+            bmp.setPixels(pixels, 0, total, 0, 0, total, total)
             val hist = HistogramAnalyzer.analyze(bmp)
             onHistogramSampled(hist)
         }

@@ -4,6 +4,22 @@
 
 ---
 
+## 2026-12-27 — `[Antigravity]` — `v1.4.0-rc1` Stage 1 Pre-Release (branch `claude/audit-fixes`)
+- **Commit:** *(pending — branch `claude/audit-fixes` only; `main` untouched)*
+- **Summary:**
+  - Bumped `versionCode = 5`, `versionName = "1.4.0-rc1"`.
+  - Fixed Android Lint `NewApi` error by moving `windowLayoutInDisplayCutoutMode` to `values-v27/themes.xml`, added `Locale.US` to all `String.format` calls, and switched `sourceDateMs` to `mutableLongStateOf`.
+  - Hardened `Camera2Controller`: rear-only Flash AE precapture with `framesSeen` guard + 1.5s fallback timeout + synchronized `fireOnce()`/`closeCamera()`/`abortActiveCapture()`, fixed in-flight open/close & `switchLens` races, cleared `pendingLensIdToOpen` on external `closeCamera()`, deferred `ImageReader` close, fixed-focus detection, 4:3 preferred JPEG, decode-abort bitmap recycle, zoom-aware tap-to-focus, atomic `_controls.update {}`, AWB reset, `@Volatile` cross-thread fields, off-main orphan DNG delete.
+  - Aligned `FilmShaderEngine` & `ImageProcessor` (`ADR-010`): `filmIntensity` scales only film-stock defaults & S-curve (including B&W stocks returning to color at 0% and honoring Saturation slider); removed double `filmMix` blend; matched ND curve, triangular grain, dust specks, light leaks (`abs`/`fract`), and 35mm frame counter wrap.
+  - Hardened `LutParser` (finite RGB, `domainMax > domainMin`, custom-domain resampling in `packToStripBitmap`) and `GlCameraPreview` (`locDoubleExpAspect`, `@Volatile` upload flags, `mainHandler` cleanup, bounded latch + `releaseNonGl()` teardown, 3×3 full-frame histogram grid).
+  - Kept Photo Lab edit/preview/Undo stack on export; added `TactileSlider.onGestureStart` Undo snapshots with duplicate guard; `SettingsSheet` reset confirmation & Pro-guide subtitles; `MainActivity` permission re-check on `onResume`, `onDestroy` thread stop, and ≥1 visible photo camera rule (`PHOTO_CAMERAS`).
+  - Hardened `SettingsRepository` (pure `update {}`, canonical favorites, `isOriginalReferencedElsewhere`), `MediaRepository` (`compress()` check, `canReadUri`, `MediaMetadataRetriever` `try/finally`), `GalleryScreen` (`canReadUri` off-main, `cleanupMediaMetadata` + canonical check on delete), and `ViewfinderScreen` (`GRAIN` 0..1 cap, `processed` recycle in `finally`, orphan `origUri` cleanup, safe review-toast delete).
+  - Removed all user-visible third-party app names (`DAZZ`, `!Camera`) from UI copy; kept Pro in Settings only (`ADR-009`) and Double Exposure/Half-Frame hidden.
+  - Fixed all 3 High & 4 Medium findings raised by independent read-only diff review (`62843bbb24bc44a0a12132bcd211618d`).
+- **Files:** 22 files across `app/build.gradle.kts`, `res/values*/themes.xml`, `Camera2Controller.kt`, `FilmShaderEngine.kt`, `ImageProcessor.kt`, `LutParser.kt`, `GlCameraPreview.kt`, `TactileControls.kt`, `ViewfinderScreen.kt`, `PhotoLabScreen.kt`, `GalleryScreen.kt`, `CameraShelfSheet.kt`, `SettingsSheet.kt`, `OnboardingScreen.kt`, `MainActivity.kt`, `SettingsRepository.kt`, `MediaRepository.kt`, `CameraSettings.kt`, `CameraBodySkin.kt`, `FilmCamera.kt`, `LutParserTest.kt`, `.ai/*`.
+- **Verification:** `gradle --no-daemon testDebugUnitTest lintDebug assembleDebug` → **`BUILD SUCCESSFUL`**, **25/25 unit tests passing**, **0 lint errors** (13 benign warnings). APK SHA-256 `f3af9aa8a072b2ed520adbb910b6d3d443c46b718b7e4d08783987d5c38c814b` (18 MB). **Not device-tested.**
+- **Notes for `[Claude Code]` / `[User]`:** Pre-release `v1.4.0-rc1` targets `claude/audit-fixes`. Do not merge to `main` or start Stage 2 until phone test feedback is in.
+
 ## 2026-12-27 — `[Antigravity]` — Settings-only Pro (`ADR-009`), 3 audit fixes & Gradle build (branch `claude/audit-fixes`)
 - **Commit:** *(pending — branch `claude/audit-fixes` only; `main` untouched)*
 - **Summary:**

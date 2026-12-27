@@ -68,6 +68,9 @@ object LutParser {
                             val g = parts[1].toFloatOrNull()
                             val b = parts[2].toFloatOrNull()
                             if (r != null && g != null && b != null) {
+                                require(r.isFinite() && g.isFinite() && b.isFinite()) {
+                                    "LUT contains non-finite values."
+                                }
                                 // Stop early: an oversized file would otherwise exhaust memory
                                 require(values.size < MAX_LUT_VALUES) { "LUT has too many entries." }
                                 values.add(r)
@@ -81,6 +84,11 @@ object LutParser {
         }
 
         require(size in 2..65) { "Unsupported 3D LUT size: $size" }
+        for (i in 0..2) {
+            require(domainMin[i].isFinite() && domainMax[i].isFinite() && domainMax[i] > domainMin[i]) {
+                "Invalid LUT domain range on channel $i"
+            }
+        }
         val expected = size * size * size * 3
         require(values.size == expected) {
             "Expected $expected float entries for ${size}x${size}x${size} LUT, got ${values.size}"
@@ -147,6 +155,8 @@ object LutParser {
     /**
      * Packs a 3D LUT into a GPU-safe 2D horizontal strip Bitmap (width <= 4096px).
      * Large 64/65-point LUTs are smoothly resampled to 33-point for guaranteed GL compatibility.
+     * Non-unit DOMAIN_MIN/DOMAIN_MAX LUTs are also resampled through [CubeLut3D.sample] so GPU
+     * preview matches CPU saved output.
      */
     fun packToStripBitmap(lut: CubeLut3D): Bitmap {
         val n = if (lut.size * lut.size > MAX_GL_STRIP_WIDTH) 33 else lut.size
@@ -154,6 +164,7 @@ object LutParser {
         val pixels = IntArray(width * n)
         val tmp = FloatArray(3)
         val denom = (n - 1).coerceAtLeast(1).toFloat()
+        val hasCustomDomain = (0..2).any { lut.domainMin[it] != 0f || lut.domainMax[it] != 1f }
 
         for (b in 0 until n) {
             val bf = b / denom
@@ -161,7 +172,7 @@ object LutParser {
                 val gf = g / denom
                 for (r in 0 until n) {
                     val rf = r / denom
-                    val (rrF, ggF, bbF) = if (n == lut.size) {
+                    val (rrF, ggF, bbF) = if (n == lut.size && !hasCustomDomain) {
                         val idx = ((b * n + g) * n + r) * 3
                         Triple(lut.data[idx], lut.data[idx + 1], lut.data[idx + 2])
                     } else {
