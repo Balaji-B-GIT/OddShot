@@ -134,8 +134,8 @@ fun SettingsSheet(
             }
 
             SettingsToggleRow(
-                title = "Pro / Manual Controls (M Mode)",
-                subtitle = "Same as tapping A ↔ M on the top-left camera button",
+                title = "Pro / Manual Controls",
+                subtitle = "Enable EV, Shutter, ISO, Kelvin WB, MF ring & guides on the viewfinder",
                 checked = prefs.proModeEnabled,
                 accent = accent,
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(proModeEnabled = v) }; onTick() }
@@ -238,6 +238,13 @@ fun SettingsSheet(
                         height = 30.dp
                     )
                 }
+            }
+            if (!prefs.proModeEnabled && prefs.shutterWheelAssignment in setOf(DialAssignment.SHUTTER, DialAssignment.ISO, DialAssignment.WHITE_BALANCE)) {
+                Text(
+                    "Pro is off — wheel adjusts EV until Pro / Manual Controls are enabled above.",
+                    fontSize = 10.sp,
+                    color = accent.copy(alpha = 0.85f)
+                )
             }
 
             SectionLabel("VIEWFINDER & PRO GUIDES")

@@ -465,6 +465,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         app.tiltSensor.stop()
+        app.cameraController.pauseOrientationListener()
         app.cameraController.closeCamera()
     }
 

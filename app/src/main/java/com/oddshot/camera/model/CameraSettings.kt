@@ -94,7 +94,14 @@ enum class DialAssignment(val label: String) {
     ISO("ISO"),
     WHITE_BALANCE("Kelvin"),
     GRAIN("Grain"),
-    ZOOM("Zoom")
+    ZOOM("Zoom");
+
+    /** Prevents Pro-only exposure/WB controls from activating while Pro mode is disabled. */
+    fun effectiveFor(proEnabled: Boolean): DialAssignment = when {
+        proEnabled -> this
+        this == SHUTTER || this == ISO || this == WHITE_BALANCE -> EV
+        else -> this
+    }
 }
 
 enum class PeakingColor(val label: String, val r: Float, val g: Float, val b: Float, val hex: Long) {

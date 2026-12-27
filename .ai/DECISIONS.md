@@ -41,3 +41,8 @@
 - **Date:** 2026-12-27 · **By:** `[Claude Code]`
 - **Decision:** Stills request `JPEG_ORIENTATION = 0` and are rotated once in app. Photo Lab re-applies a saved recipe only to its clean original; otherwise it starts from the hidden `original` (no-op) film.
 - **Why:** HAL rotation behaviour differs between devices; re-applying a baked recipe doubles the look.
+
+## ADR-009: Pro Controls Reachable Only From Settings (supersedes the `A ↔ M` puck part of ADR-003)
+- **Date:** 2026-12-27 · **By:** `[User]` / `[Antigravity]`
+- **Decision:** Remove the top-left `A ↔ M` Pro toggle puck from the viewfinder (replaced with a non-Pro **Film Filters** puck to preserve the 2-puck visual balance). Pro / Manual mode is toggled **only** inside `SettingsSheet`. While Pro mode is off (`!proModeEnabled`), the shutter wheel and `scrubParam` must **never** switch `exposureMode` to `S`, `I`, or `M` or disable AWB — `DialAssignment.effectiveFor(false)` maps `SHUTTER`, `ISO`, and `WHITE_BALANCE` safely back to `EV`. Double Exposure and Half-Frame remain hidden for simplicity.
+- **Why:** Keeps the main camera screen strictly simple and beginner-friendly with zero accidental jumps into manual exposure modes.

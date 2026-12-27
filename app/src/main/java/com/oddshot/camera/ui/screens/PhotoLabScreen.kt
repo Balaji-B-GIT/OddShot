@@ -256,30 +256,40 @@ fun PhotoLabScreen(
                         val full = originalBitmap ?: return@TactilePillButton
                         isExporting = true
                         scope.launch {
-                            val outUri = withContext(Dispatchers.Default) {
-                                val finalBmp = ImageProcessor.processBitmap(
-                                    source = full,
-                                    recipe = recipe,
-                                    lut = cachedLut,
-                                    dateStampMs = effectiveStampMs,
-                                    maxOutputEdge = 2400
-                                )
-                                val saved = mediaRepository.saveJpeg(
-                                    bitmap = finalBmp,
-                                    tag = "ODDSHOT_LAB",
-                                    quality = prefs.jpegQuality,
-                                    cameraLabel = FilmCameraCatalog.byId(recipe.filmCameraId).code
-                                )
-                                if (saved != null) {
-                                    settings.saveRecipeForMedia(saved.toString(), recipe)
-                                    // Re-editing the export starts from the same base. Temporary
-                                    // picker URIs are skipped because they stop working later.
-                                    baseUri?.let { MediaKey.canonical(it.toString()) }
-                                        ?.takeIf { it.startsWith("content://media/external/") }
-                                        ?.let { settings.saveOriginalPairUri(saved.toString(), it) }
+                            val (outUri, errMsg) = withContext(Dispatchers.Default) {
+                                var finalBmp: Bitmap? = null
+                                try {
+                                    finalBmp = ImageProcessor.processBitmap(
+                                        source = full,
+                                        recipe = recipe,
+                                        lut = cachedLut,
+                                        dateStampMs = effectiveStampMs,
+                                        maxOutputEdge = 2400
+                                    )
+                                    val saved = mediaRepository.saveJpeg(
+                                        bitmap = finalBmp,
+                                        tag = "ODDSHOT_LAB",
+                                        quality = prefs.jpegQuality,
+                                        cameraLabel = FilmCameraCatalog.byId(recipe.filmCameraId).code
+                                    )
+                                    if (saved != null) {
+                                        settings.saveRecipeForMedia(saved.toString(), recipe)
+                                        // Re-editing the export starts from the same base. Temporary
+                                        // picker URIs are skipped because they stop working later.
+                                        baseUri?.let { MediaKey.canonical(it.toString()) }
+                                            ?.takeIf { it.startsWith("content://media/external/") }
+                                            ?.let { settings.saveOriginalPairUri(saved.toString(), it) }
+                                        saved to null
+                                    } else {
+                                        null to "Export failed. Check free storage."
+                                    }
+                                } catch (t: Throwable) {
+                                    android.util.Log.e("OddShot", "Photo Lab export failed", t)
+                                    val detail = t.message?.take(60)?.takeIf { it.isNotBlank() }
+                                    null to (detail?.let { "Export failed: $it" } ?: "Export failed. Try again.")
+                                } finally {
+                                    finalBmp?.recycle()
                                 }
-                                finalBmp.recycle()
-                                saved
                             }
                             isExporting = false
                             if (outUri != null) {
@@ -287,7 +297,7 @@ fun PhotoLabScreen(
                                 Toast.makeText(context, "Exported to DCIM/OddShot!", Toast.LENGTH_SHORT).show()
                                 onExported(outUri)
                             } else {
-                                Toast.makeText(context, "Export failed", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, errMsg ?: "Export failed", Toast.LENGTH_LONG).show()
                             }
                         }
                     },

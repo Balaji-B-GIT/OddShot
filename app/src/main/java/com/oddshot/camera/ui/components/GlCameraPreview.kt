@@ -63,6 +63,7 @@ fun GlCameraPreview(
     val curDestroyed by rememberUpdatedState(onSurfaceTextureDestroyed)
     val curReady by rememberUpdatedState(onSurfaceTextureReady)
     val curHistogram by rememberUpdatedState(onHistogramUpdate)
+    val curFeedAspect by rememberUpdatedState(feedAspectRatio)
 
     var focusRingPoint by remember { mutableStateOf<Offset?>(null) }
     var focusRingTrigger by remember { mutableIntStateOf(0) }
@@ -132,8 +133,15 @@ fun GlCameraPreview(
                 detectTapGestures(
                     onDoubleTap = { curDoubleTapFlip() },
                     onTap = { offset ->
-                        val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        val ny = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val rawX = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val rawY = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val (nx, ny) = com.oddshot.camera.util.PreviewCrop.mapTap(
+                            nx = rawX,
+                            ny = rawY,
+                            viewWidth = size.width,
+                            viewHeight = size.height,
+                            feedAspectRatio = curFeedAspect
+                        )
                         focusRingPoint = offset
                         focusRingTrigger++
                         curTapFocus(nx, ny)

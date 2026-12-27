@@ -244,7 +244,13 @@ fun ViewfinderScreen(
     }
 
     fun scrubParam(param: String, step: Int) {
-        when (param) {
+        val proEnabled = settings.preferences.value.proModeEnabled
+        val effectiveParam = if (!proEnabled && (param == "SHUTTER" || param == "ISO" || param == "WB")) {
+            "EV"
+        } else {
+            param
+        }
+        when (effectiveParam) {
             "EV" -> {
                 cameraController.updateControls { c ->
                     val next = (c.evCompensation + step * 0.25f).coerceIn(-3f, 3f)
@@ -307,8 +313,9 @@ fun ViewfinderScreen(
     }
 
     fun scrubShutterWheel(step: Int) {
-        val assigned = settings.preferences.value.shutterWheelAssignment
-        val param = when (assigned) {
+        val proEnabled = settings.preferences.value.proModeEnabled
+        val effective = settings.preferences.value.shutterWheelAssignment.effectiveFor(proEnabled)
+        val param = when (effective) {
             DialAssignment.STYLE -> { stepFilmStock(step); return }
             DialAssignment.EV -> "EV"
             DialAssignment.SHUTTER -> "SHUTTER"
@@ -560,7 +567,7 @@ fun ViewfinderScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Bottom
                 ) {
-                    // Left stacked circular 3D pucks: Settings (top) + Mode A/M/S/I (bottom)
+                    // Left stacked circular 3D pucks: Settings (top, incl. Pro toggle) + Film Filters (bottom)
                     Column(
                         modifier = Modifier
                             .width(sideColW)
@@ -593,32 +600,16 @@ fun ViewfinderScreen(
                             tiltX = tiltState.x,
                             tiltY = tiltState.y,
                             onClick = {
-                                val nextMode = if (isManualActive) ExposureMode.AUTO else ExposureMode.MANUAL
-                                cameraController.updateControls {
-                                    it.copy(
-                                        exposureMode = nextMode,
-                                        isFocusManual = if (nextMode == ExposureMode.AUTO) false else it.isFocusManual,
-                                        isWbAuto = if (nextMode == ExposureMode.AUTO) true else it.isWbAuto,
-                                        aeAfLocked = if (nextMode == ExposureMode.AUTO) false else it.aeAfLocked
-                                    )
-                                }
-                                settings.updatePreferences { it.copy(proModeEnabled = nextMode != ExposureMode.AUTO) }
-                                if (nextMode == ExposureMode.AUTO) showFocusRing = false
-                                showDialHud(
-                                    if (nextMode == ExposureMode.AUTO) "Auto Mode" else "Manual Mode",
-                                    if (nextMode == ExposureMode.AUTO) "Point & Shoot" else "Tap bottom strip or drag ring",
-                                    accent
-                                )
-                                soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.80f, if (nextMode == ExposureMode.AUTO) 0.92f else 1.08f)
+                                soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.72f)
                                 hapticsEngine.toggleClick()
+                                onOpenShelf()
                             }
                         ) {
-                            Text(
-                                text = controls.exposureMode.shortLabel,
-                                fontSize = (roundBtnSize.value * 0.40f).coerceIn(16f, 22f).sp,
-                                fontWeight = FontWeight.Black,
-                                color = if (isManualActive) accent else topPuckInk,
-                                textAlign = TextAlign.Center
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoFilter,
+                                contentDescription = "Film Filters",
+                                tint = topPuckInk,
+                                modifier = Modifier.size((roundBtnSize * 0.44f).coerceIn(18.dp, 24.dp))
                             )
                         }
                     }

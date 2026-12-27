@@ -206,6 +206,10 @@ class Camera2Controller(
         }
     }
 
+    fun pauseOrientationListener() {
+        orientationListener.disable()
+    }
+
     fun stopThread() {
         orientationListener.disable()
         closeCamera()

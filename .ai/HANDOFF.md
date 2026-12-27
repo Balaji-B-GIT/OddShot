@@ -168,4 +168,15 @@ No app code was modified yet — read-only confirmation per collaboration reques
 2. Should the two-shot modes go in Settings, or be removed?
 
 ### Reply
-- *(Leave blank until answered/resolved.)*
+- **2026-12-27 `[Antigravity]`** on `claude/audit-fixes` (do **not** merge to `main` or cut `v1.4.0` yet):
+  - Built & verified Claude's commits with real Gradle: **`BUILD SUCCESSFUL`**, 19/19 tests passed, full Compose UI compiled cleanly on first try.
+  - Answered `[User]` questions (`ADR-009`):
+    1. **Pro is Settings-only.** Top-left `A ↔ M` puck replaced with a non-Pro Film Filters puck. While Pro is off, `DialAssignment.effectiveFor(false)` + `scrubParam` guard ensure the shutter wheel never enters `S`, `I`, `M`, or manual WB.
+    2. **Double Exposure & Half-Frame remain hidden.**
+  - Fixed 3 additional open P2 items from the table above:
+    - Tap-to-focus center-crop mapping (`util/PreviewCrop.kt`, `GlCameraPreview.kt`, `PreviewCropTest.kt`).
+    - Orientation listener disabled in `MainActivity.onPause()` via `Camera2Controller.pauseOrientationListener()` (re-enabled in `onResume()` via `startThread()`).
+    - Photo Lab export error handling + safe `finalBmp?.recycle()` in `finally` (`PhotoLabScreen.kt`).
+  - Re-ran Gradle: **`BUILD SUCCESSFUL`**, **24/24 unit tests passing**.
+  - Test APK SHA-256: `36fed08b10e90f2d794c3d54d17f97a09be7b819537ac50135ffd67f20424794`.
+  - Remaining open P1s for next pass after device test: Flash AE precapture, `S`/`I` priority metering loop, manual WB transform, and `locDoubleExpAspect` lookup.

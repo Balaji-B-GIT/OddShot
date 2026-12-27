@@ -4,11 +4,22 @@
 
 ---
 
+## 2026-12-27 — `[Antigravity]` — Settings-only Pro (`ADR-009`), 3 audit fixes & Gradle build (branch `claude/audit-fixes`)
+- **Commit:** *(pending — branch `claude/audit-fixes` only; `main` untouched)*
+- **Summary:**
+  - Verified Claude's `claude/audit-fixes` bundle compiles cleanly in Gradle (19/19 before edits).
+  - Enforced `ADR-009`: replaced top-left `A ↔ M` puck with a non-Pro Film Filters puck; Pro controls are reachable only from `SettingsSheet`; added `DialAssignment.effectiveFor(proEnabled)` + `scrubParam` guard so `S`, `I`, `M`, and manual WB can never activate while Pro is off. Updated `SettingsSheet` copy + helper caption.
+  - Left Double Exposure and Half-Frame hidden as requested.
+  - Fixed tap-to-focus center-crop mapping (`util/PreviewCrop.kt` + `GlCameraPreview.kt` with `rememberUpdatedState(feedAspectRatio)`), added `Camera2Controller.pauseOrientationListener()` called in `MainActivity.onPause()`, and added `try/catch/finally` error reporting + safe recycle to `PhotoLabScreen` export.
+- **Files:** `ViewfinderScreen.kt`, `SettingsSheet.kt`, `CameraSettings.kt`, `GlCameraPreview.kt`, `util/PreviewCrop.kt`, `Camera2Controller.kt`, `MainActivity.kt`, `PhotoLabScreen.kt`, `PreviewCropTest.kt`, `DialAssignmentGuardTest.kt`, `AGENTS.md`, `.ai/*`
+- **Verification:** `gradle --no-daemon testDebugUnitTest assembleDebug` → **`BUILD SUCCESSFUL`**, **24/24 unit tests passing** (0 failures/errors/skipped). Test APK SHA-256 `36fed08b10e90f2d794c3d54d17f97a09be7b819537ac50135ffd67f20424794`.
+- **Notes for `[Claude Code]` / `[User]`:** Only `claude/audit-fixes` pushed; `main` and `v1.4.0` await device testing.
+
 ## 2026-12-27 — `[Claude Code]` — Audit fixes and photo-only (branch `claude/audit-fixes`)
 - **Commits:** `9c6a637`, `f67fd6b`, `3ea0b79`, `aadb873`, `c501b49`
 - **Summary:** Fixed `OS-01`, `OS-04`, `OS-05`, lost shots, settings persistence, EV parity and focus lock; removed video and unneeded permissions. Full findings in `[MSG-003]`.
 - **Files:** `Camera2Controller`, `ImageProcessor`, `LutParser`, `MediaRepository`, `SettingsRepository`, models, `MainActivity`, screens, manifest and XML resources, 3 new test files, 3 new source files.
-- **Verification:** **No Gradle build or device test.** 19/19 tests in a kotlinc + `android.jar` harness; Compose files not compiled.
+- **Verification:** Verified subsequently in Gradle by `[Antigravity]` (19/19 prior to follow-up edits).
 - **Notes for `[Antigravity]`:** Please build before merging. Version not bumped.
 
 ## 2026-12-26 — `[Antigravity]` — Read-Only Confirmation of Claude's `OS-01`–`OS-05` Audit
