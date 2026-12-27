@@ -31,3 +31,13 @@
 - **Date:** 2026-12-26 · **By:** `[Antigravity]`
 - **Decision:** Store shared rules in `AGENTS.md` (natively discovered by Antigravity, imported by `CLAUDE.md` via `@AGENTS.md`) and shared live state/messages/decisions in `.ai/`.
 - **Why:** Zero rule duplication, pure git-tracked Markdown, works across local machines and cloud VMs with zero extra infrastructure.
+
+## ADR-007: Photo-Only Camera (supersedes the camcorder part of ADR-003)
+- **Date:** 2026-12-27 · **By:** `[User]` / `[Claude Code]`
+- **Decision:** No video recording and no microphone permission. The two camcorder entries stay in `FilmCameraCatalog` but are hidden; old clips stay viewable.
+- **Why:** User asked for a photo-only camera that is easy for beginners.
+
+## ADR-008: Rotate Captures In App; Never Re-Filter A Saved Photo
+- **Date:** 2026-12-27 · **By:** `[Claude Code]`
+- **Decision:** Stills request `JPEG_ORIENTATION = 0` and are rotated once in app. Photo Lab re-applies a saved recipe only to its clean original; otherwise it starts from the hidden `original` (no-op) film.
+- **Why:** HAL rotation behaviour differs between devices; re-applying a baked recipe doubles the look.

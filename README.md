@@ -14,7 +14,7 @@ A playful, tactile **3D film camera** built natively for Android (**Kotlin + Jet
 
 ## Key Features
 - **10 Studio Colorways + Customizer:** *Obsidian, Retro Cream, Saddle, Persimmon, Cobalt, Mint Studio, Titanium, Guava, Opal, Karat* + 7 customizable hardware parts, 4 surface finishes, shareable PNG cards, and `ODDSHOT:` colorway codes.
-- **30 Photo-First Dazz Cam Stocks & Optics:** 28 photo film stocks (*Original !, CPM35, FXN R, Portra 400, Gold 200, CCD R, GRD R, FQS R, OFM, D Classic, D FunS, S Classic, Superia 400, CT2F, Velvia 50, 135 NE, 135 SR, Cine 800T, Altman 70s, Mono Tokyo, Mono Soft, Inst SQ, Inst C, PAF R, KV88, Hoga, Classic U, Lomo Purple*) + 2 camcorders (`8mm Cine`, `DAM VHS`).
+- **28 Dazz Cam Photo Stocks & Optics:** 28 photo film stocks (*Original !, CPM35, FXN R, Portra 400, Gold 200, CCD R, GRD R, FQS R, OFM, D Classic, D FunS, S Classic, Superia 400, CT2F, Velvia 50, 135 NE, 135 SR, Cine 800T, Altman 70s, Mono Tokyo, Mono Soft, Inst SQ, Inst C, PAF R, KV88, Hoga, Classic U, Lomo Purple*).
 - **Camera2 & Optics:** Multi-lens switching (`0.5×`, `1×`, `2×`/`3×`, `FRONT`), tap-to-focus/meter, pinch-to-zoom, SuperRAW / Basic / RAW+JPG (DNG), OIS/EIS stabilization, `A`/`S`/`I`/`M` priority modes, Kelvin WB, precision focus ring with Sobel peaking, and live RGB histogram / zebras.
 - **Creative Photo Lab:** Non-destructive `EditRecipe` editing for any captured or imported photo, 3D `.cube` LUT import & live blending, clip-on lens FX (*Fisheye, Starburst, Prism, ND8, Pro-Mist*), front-camera color flash gels, Double Exposure (`2X EXP`), Half-Frame diptychs (`½ FRAME`), vintage LED date stamps, and classic film/instant borders.
 - **100% Private & On-Device:** Zero ads, zero tracking, zero cloud uploads.

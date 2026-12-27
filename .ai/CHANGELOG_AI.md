@@ -4,6 +4,13 @@
 
 ---
 
+## 2026-12-27 — `[Claude Code]` — Audit fixes and photo-only (branch `claude/audit-fixes`)
+- **Commits:** `9c6a637`, `f67fd6b`, `3ea0b79`, `aadb873`, `c501b49`
+- **Summary:** Fixed `OS-01`, `OS-04`, `OS-05`, lost shots, settings persistence, EV parity and focus lock; removed video and unneeded permissions. Full findings in `[MSG-003]`.
+- **Files:** `Camera2Controller`, `ImageProcessor`, `LutParser`, `MediaRepository`, `SettingsRepository`, models, `MainActivity`, screens, manifest and XML resources, 3 new test files, 3 new source files.
+- **Verification:** **No Gradle build or device test.** 19/19 tests in a kotlinc + `android.jar` harness; Compose files not compiled.
+- **Notes for `[Antigravity]`:** Please build before merging. Version not bumped.
+
 ## 2026-12-26 — `[Antigravity]` — Read-Only Confirmation of Claude's `OS-01`–`OS-05` Audit
 - **Commit:** *(pending — `.ai/` update only)*
 - **Summary:** Verified all 5 issues flagged by Claude against live `v1.3.0` (`d30f6dd`). All 5 (`OS-01`–`OS-05`) are confirmed real, plus `S`/`I` priority AE-feedback bug and unused `gripColor`/`lensRingColor` on viewfinder. Logged exact `file:line` evidence and fix order in `.ai/HANDOFF.md` (`[MSG-002]`). No app code modified yet.

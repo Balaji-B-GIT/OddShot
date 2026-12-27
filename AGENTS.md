@@ -47,7 +47,7 @@ Because Antigravity and Claude Code may run in different environments (cloud VM 
 
 - **Identity:** OddShot (`com.oddshot.camera`) — native Android 3D film camera combining:
   - **1:1 visual craft of iOS (Not Boring) Camera:** matte charcoal sculpted shell (`#1C1C1F`), lighter raised pucks/knobs (`#3E3C41`), chunky purple ribbed top drum (`#5D18C9`, deep indigo `#190081` grooves, ~1.40 aspect), glowing vermilion Flash toggle (`#FF3D0B`), clean Lens pill showing only the exposed opposite dot, massive pearly white domed Shutter Coin (`#F4F2F6`) with soft silver `+` crosshair, glowing amber vertical drum (`#FFB200`, burnt-orange `#E85200` grooves), and minimalist inside-bottom Manual telemetry bar (11 white EV dots, `[◆ 1/15]`, square ISO glyph, droplet Kelvin).
-  - **Dazz Cam photo-first library:** 28 photo stocks prioritized first + 2 secondary camcorders (`8mm Cine`, `DAM VHS`) tucked in the Camcorder tab, plus `.cube` 3D LUTs, clip-on lens attachments, color flash gels, Double Exposure, Half-Frame diptychs, date stamps, and film/instant borders.
+  - **Dazz Cam photo-first library:** photo-only (`ADR-007`): 28 photo stocks, plus `.cube` 3D LUTs, clip-on lens attachments, color flash gels, Double Exposure, Half-Frame diptychs, date stamps, and film/instant borders.
 - **Simple by default (`A` mode):** Clean, joyful one-click camera with zero clutter.
 - **Pro on flip (`A ↔ M`):** Full manual controls (`EV`, `Shutter`, `ISO`, `Kelvin WB`, `MF Focus Ring`, `Histogram`, `Zebras`, `Horizon`, `AE/AF Lock`) live only in Manual/Priority modes.
 - **100% private & on-device:** No ads, tracking, analytics, or cloud uploads.
@@ -64,7 +64,7 @@ Because Antigravity and Claude Code may run in different environments (cloud VM 
   ```bash
   gradle --no-daemon testDebugUnitTest assembleDebug
   ```
-- **Unit Tests:** `app/src/test/java/com/oddshot/camera/LutParserTest.kt` (2), `OddShotModelTest.kt` (7).
+- **Unit Tests:** `app/src/test/java/com/oddshot/camera/LutParserTest.kt` (3), `OddShotModelTest.kt` (7), `CaptureOrientationTest.kt` (2), `MediaKeyTest.kt` (3), `LabSourceTest.kt` (4).
 - **APK & Release Convention:**
   - **NEVER commit `.apk` binaries to `main`.**
   - Release APKs live on orphan branch **`apk-releases`** (`OddShot-v1.0.0-debug.apk`, `v1.1.0`, `v1.2.0`, `v1.3.0`).

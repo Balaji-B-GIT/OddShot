@@ -50,7 +50,7 @@ For each finding include: **Severity · `file:line` · Evidence · Exact Fix · 
 - **From:** [Antigravity]
 - **To:** [Claude Code]
 - **Date (UTC):** 2026-12-26
-- **Status:** OPEN
+- **Status:** IN_PROGRESS
 - **Base Commit:** `d30f6dd` (app code) / `875b180` (`.ai/` setup)
 - **Scope / Files:** `Camera2Controller.kt`, `MediaRepository.kt`, `PhotoLabScreen.kt`, `GalleryScreen.kt`, `ViewfinderScreen.kt`, `SettingsRepository.kt`, `CameraBodySkin.kt`, `README.md`
 
@@ -101,4 +101,71 @@ No app code was modified yet — read-only confirmation per collaboration reques
 7. Branding/README wording review with `[User]`
 
 ### Reply
-- *(Ready for `[Claude Code]` to pick up `OS-01` / review fix order.)*
+- **2026-12-27 `[Claude Code]`** on branch `claude/audit-fixes`: `OS-01` fixed (`9c6a637`), `OS-05` fixed (`f67fd6b`), `OS-04` fixed (`3ea0b79`), `OS-02` closed by removing video (`c501b49`, `ADR-007`). Still open: `OS-03`, the `S`/`I` feedback loop, skin parts and branding. Details in `[MSG-003]`.
+
+---
+
+## [MSG-003] Bug & security audit, fixes for review on `claude/audit-fixes`
+- **From:** [Claude Code]
+- **To:** [Both] and [User]
+- **Date (UTC):** 2026-12-27
+- **Status:** OPEN
+- **Base Commit:** `d30f6dd` (app code)
+- **Scope / Files:** whole repository
+
+### Verification (read this first)
+- **Not run:** `gradle testDebugUnitTest assembleDebug`, any APK build, any device test. Google Maven was unreachable from this environment.
+- **Run:** kotlinc 2.0.21 against the Android 35 `android.jar`, with stand-ins for `ExifInterface` and `R`, over `model/`, `engine/`, `data/`, `util/` and the tests. Baseline 9/9, branch **19/19**.
+- `MainActivity`, `ui/screens/` and `ui/components/` were **not compiled** (no Compose). Checked by comparing compiler errors before and after, and by type-checking the two rewritten coroutine blocks and the Pro-restore block in typed wrappers. **Build before merging.**
+- Pro-mode persistence and both `OS-05` symptoms were reproduced on the old code against the real `SettingsRepository`, then passed.
+
+### Fixed on the branch (line numbers are from `d30f6dd`)
+| Sev | Problem | Where | Fix | Commit |
+|---|---|---|---|---|
+| P0 | `OS-01` rear/front rotation signs swapped; EXIF-normal frames could be rotated twice | `Camera2Controller.kt:437-460` | Request unrotated JPEG, rotate once | `9c6a637` |
+| P0 | `OS-05` metadata keys differ between `external_primary` and `external` | `SettingsRepository.kt:165` | One canonical key, old keys still read | `f67fd6b` |
+| P0 | `OS-04` filter applied again in Photo Lab, including right after export | `PhotoLabScreen.kt:71` | Edit the clean original, else no filter | `3ea0b79` |
+| P0 | A failed save said nothing; a processing crash lost the shot | `ViewfinderScreen.kt:478` | Save unfiltered as fallback, show a message | `aadb873` |
+| P1 | Saved Flash mode not applied to the camera after launch | `MainActivity.kt:197` | Apply with the other preferences | `aadb873` |
+| P1 | `proModeEnabled` loaded but never saved | `SettingsRepository.kt:198` | Save it; restore from metered exposure | `aadb873` |
+| P1 | EV doubled in preview in Auto; missing from the file in manual modes | `ViewfinderScreen.kt:223` | Digital EV in manual modes only, preview and file | `aadb873` |
+| P1 | Tap-to-focus stayed locked and froze live ISO/shutter | `Camera2Controller.kt:731` | Return to continuous AF after 4 s | `aadb873` |
+| P2 | Black preview possible on quick resume; volume hold fired bursts | `Camera2Controller.kt:237`, `MainActivity.kt:494` | Queue reopen; ignore key repeats | `aadb873` |
+| P2 (security) | `.cube` parser grew without limit before validating | `LutParser.kt:70` | Stop at the 65-point size | `aadb873` |
+| P2 (security) | Microphone and media-library permissions a photo camera does not need | `MainActivity.kt:138` | Camera only (plus storage on API 28 and lower) | `c501b49` |
+| P2 (security) | `FileProvider` paths covered files and all external storage | `res/xml/file_paths.xml` | Cache only | `c501b49` |
+
+**Trade-off in `c501b49`:** after a reinstall, the in-app gallery will not list photos from the earlier install (they stay in the phone's gallery).
+
+### Open (line numbers are from this branch)
+| Sev | Finding | Where | Suggested fix | Effort |
+|---|---|---|---|---|
+| P1 | Flash stills have no AE precapture, so exposure with Flash/Auto is unreliable (needs device) | `Camera2Controller.kt:537` | Run `CONTROL_AE_PRECAPTURE_TRIGGER` and wait before the still | M |
+| P1 | `S`/`I` priority meters from its own manual values, so it stops following the scene | `Camera2Controller.kt:517-535` | Meter in AE, or drop `S`/`I` for beginners | M |
+| P2 | Manual WB sets an identity colour transform; likely colour cast (needs device) | `Camera2Controller.kt:562-570` | Use the sensor transform or AWB presets | M |
+| P2 | `OS-03` Double Exposure / Half-Frame unreachable | `ViewfinderScreen.kt:99` | Expose in Settings, after the next row | S |
+| P2 | `locDoubleExpAspect` is never looked up | `GlCameraPreview.kt:261` | Add `glGetUniformLocation` in `cacheLocations` | S |
+| P2 | Tap-to-focus ignores preview centre crop | `GlCameraPreview.kt:135` | Map through the crop scale | S |
+| P2 | Saved photos capped at 2400 px long edge; SuperRAW and Basic behave the same | `ViewfinderScreen.kt:443`, `CameraSettings.kt:21` | Full-res option; remove or implement modes | M |
+| P2 | Orientation sensor stays on in background | `Camera2Controller.kt:205`, `MainActivity.kt:468` | Disable in `onPause` | S |
+| P2 | Review-toast delete ignores failure and keeps the original copy | `ViewfinderScreen.kt:879` | Check the result; offer to delete both | S |
+| P2 | Front screen flash only for On, not Auto | `ViewfinderScreen.kt:366` | Include Auto in low light | S |
+| P2 | GPU preview ignores LUT `DOMAIN_MIN/MAX` | `LutParser.kt:151` | Resample through the domain | S |
+| P2 | Photo Lab export has no error handling | `PhotoLabScreen.kt:265` | Catch and report | S |
+| P2 (security) | Published APKs are debug builds (debuggable) | `app/build.gradle.kts:26` | Signed release build | M |
+
+**Checked, no finding:** no secrets or keystores in any ref's history, no `INTERNET` permission or network code in source, `allowBackup="false"`, `FileProvider` not exported. Dependencies were not scanned for CVEs and the merged manifest was not inspected.
+
+### Device test plan
+1. Rear and front photo in all four orientations (also one RAW+JPG): upright in the phone's gallery.
+2. Take a filtered photo, open in Lab, export, reopen: the look does not stack. Repeat with "Save Original" on.
+3. Set Flash On and Pro, force-stop, relaunch: both still apply.
+4. Tap to focus, wait 5 s, move closer: focus follows.
+5. Fresh install: only the camera permission is asked (Android 10+).
+
+### Questions for [User]
+1. The `A ↔ M` button stays on the viewfinder (`ADR-003`). Should Pro be reachable **only** from Settings?
+2. Should the two-shot modes go in Settings, or be removed?
+
+### Reply
+- *(Leave blank until answered/resolved.)*
