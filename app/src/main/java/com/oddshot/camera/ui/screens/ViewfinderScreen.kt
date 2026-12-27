@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.net.Uri
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -48,6 +49,7 @@ import com.oddshot.camera.ui.theme.contrastInk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
@@ -165,10 +167,17 @@ fun ViewfinderScreen(
     LaunchedEffect(prefs.proModeEnabled) {
         val wantManual = prefs.proModeEnabled
         if (wantManual != controls.isManualMode) {
+            if (wantManual) {
+                // Let auto exposure settle so manual starts from what is on screen
+                cameraController.isReady.first { it }
+                delay(800)
+            }
             val nextMode = if (wantManual) ExposureMode.MANUAL else ExposureMode.AUTO
             cameraController.updateControls {
                 it.copy(
                     exposureMode = nextMode,
+                    iso = if (wantManual) cameraController.liveIso.value else it.iso,
+                    shutterSpeedNs = if (wantManual) cameraController.liveShutterNs.value else it.shutterSpeedNs,
                     isFocusManual = if (nextMode == ExposureMode.AUTO) false else it.isFocusManual,
                     isWbAuto = if (nextMode == ExposureMode.AUTO) true else it.isWbAuto,
                     aeAfLocked = if (nextMode == ExposureMode.AUTO) false else it.aeAfLocked
@@ -220,7 +229,8 @@ fun ViewfinderScreen(
             peakingColor = prefs.peakingColor,
             doubleExpAlpha = if (captureMode == CaptureMode.DOUBLE_EXP && firstFrameBmp != null) 0.48f else 0f,
             doubleExpAspect = firstFrameBmp?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: prefs.aspectRatio.previewRatio,
-            evBias = controls.evCompensation,
+            // In Auto the sensor already applies EV (AE compensation)
+            evBias = if (isManualActive) controls.evCompensation else 0f,
             removeGrain = prefs.removeGrain,
             dust = if (prefs.dustScratchesEnabled) 0.42f else 0f,
             leakSeed = currentLeakSeed,
@@ -429,84 +439,112 @@ fun ViewfinderScreen(
                 val frameNum = settings.nextRollFrameNumber()
 
                 scope.launch(Dispatchers.Default) {
-                    val origUri = if (prefs.saveOriginalPair) {
-                        mediaRepository.saveJpeg(
-                            bitmap = prevFrame ?: bundle.bitmap,
-                            tag = "ODDSHOT_ORIG",
+                    var savedUri: Uri? = null
+                    var thumb: Bitmap? = null
+                    var filterFailed = false
+                    try {
+                        val origUri = if (prefs.saveOriginalPair) {
+                            mediaRepository.saveJpeg(
+                                bitmap = prevFrame ?: bundle.bitmap,
+                                tag = "ODDSHOT_ORIG",
+                                quality = prefs.jpegQuality,
+                                iso = bundle.iso,
+                                shutterNs = bundle.shutterNs,
+                                cameraLabel = "ORIGINAL"
+                            )
+                        } else null
+
+                        val recipe = EditRecipe(
+                            filmCameraId = activeCamera.id,
+                            profileId = activeProfile?.id ?: "",
+                            lutId = prefs.activeLutId,
+                            exposure = if (isManualActive) controls.evCompensation * 0.25f else 0f,
+                            lutIntensity = prefs.lutIntensity,
+                            filmIntensity = prefs.filmIntensity,
+                            hdrRecovery = prefs.hdrLevel.amount,
+                            leakSeed = shotSeed,
+                            dustScratches = if (prefs.dustScratchesEnabled) 0.42f else 0f,
+                            removeGrain = prefs.removeGrain,
+                            flashGelColor = if (prefs.activeFlashGel != FlashGel.NONE) prefs.activeFlashGel.colorHex else 0L,
+                            borderStyle = if (captureMode == CaptureMode.HALF_FRAME) BorderStyle.NONE else effectiveBorder,
+                            dateStampFormat = effectiveDateFmt,
+                            lensType = activeLensAttachment.type,
+                            cropRatio = if (captureMode == CaptureMode.HALF_FRAME) null else prefs.aspectRatio,
+                            frameNumber = frameNum
+                        )
+
+                        val processed = when {
+                            captureMode == CaptureMode.HALF_FRAME && prevFrame != null -> {
+                                val left = ImageProcessor.processBitmap(prevFrame, recipe, activeLut, maxOutputEdge = 1600)
+                                val right = ImageProcessor.processBitmap(bundle.bitmap, recipe, activeLut, maxOutputEdge = 1600)
+                                val diptych = ImageProcessor.stitchHalfFrameDiptych(left, right, effectiveBorder)
+                                left.recycle()
+                                right.recycle()
+                                diptych
+                            }
+                            captureMode == CaptureMode.DOUBLE_EXP && prevFrame != null -> {
+                                ImageProcessor.processBitmap(prevFrame, recipe, activeLut, doubleExposureSecond = bundle.bitmap, maxOutputEdge = 2400)
+                            }
+                            else -> {
+                                ImageProcessor.processBitmap(bundle.bitmap, recipe, activeLut, maxOutputEdge = 2400)
+                            }
+                        }
+
+                        savedUri = mediaRepository.saveJpeg(
+                            bitmap = processed,
+                            tag = "ODDSHOT_${activeCamera.code.replace(" ", "")}",
                             quality = prefs.jpegQuality,
                             iso = bundle.iso,
                             shutterNs = bundle.shutterNs,
-                            cameraLabel = "ORIGINAL"
+                            cameraLabel = activeCamera.code
                         )
-                    } else null
 
-                    val recipe = EditRecipe(
-                        filmCameraId = activeCamera.id,
-                        profileId = activeProfile?.id ?: "",
-                        lutId = prefs.activeLutId,
-                        lutIntensity = prefs.lutIntensity,
-                        filmIntensity = prefs.filmIntensity,
-                        hdrRecovery = prefs.hdrLevel.amount,
-                        leakSeed = shotSeed,
-                        dustScratches = if (prefs.dustScratchesEnabled) 0.42f else 0f,
-                        removeGrain = prefs.removeGrain,
-                        flashGelColor = if (prefs.activeFlashGel != FlashGel.NONE) prefs.activeFlashGel.colorHex else 0L,
-                        borderStyle = if (captureMode == CaptureMode.HALF_FRAME) BorderStyle.NONE else effectiveBorder,
-                        dateStampFormat = effectiveDateFmt,
-                        lensType = activeLensAttachment.type,
-                        cropRatio = if (captureMode == CaptureMode.HALF_FRAME) null else prefs.aspectRatio,
-                        frameNumber = frameNum
-                    )
-
-                    val processed = when {
-                        captureMode == CaptureMode.HALF_FRAME && prevFrame != null -> {
-                            val left = ImageProcessor.processBitmap(prevFrame, recipe, activeLut, maxOutputEdge = 1600)
-                            val right = ImageProcessor.processBitmap(bundle.bitmap, recipe, activeLut, maxOutputEdge = 1600)
-                            val diptych = ImageProcessor.stitchHalfFrameDiptych(left, right, effectiveBorder)
-                            left.recycle()
-                            right.recycle()
-                            diptych
+                        savedUri?.let { uri ->
+                            settings.saveRecipeForMedia(uri.toString(), recipe)
+                            // Two-shot modes only keep frame 1 as the original, so it cannot rebuild them
+                            if (origUri != null && prevFrame == null) {
+                                settings.saveOriginalPairUri(uri.toString(), origUri.toString())
+                            }
                         }
-                        captureMode == CaptureMode.DOUBLE_EXP && prevFrame != null -> {
-                            ImageProcessor.processBitmap(prevFrame, recipe, activeLut, doubleExposureSecond = bundle.bitmap, maxOutputEdge = 2400)
-                        }
-                        else -> {
-                            ImageProcessor.processBitmap(bundle.bitmap, recipe, activeLut, maxOutputEdge = 2400)
-                        }
-                    }
 
-                    val savedUri = mediaRepository.saveJpeg(
-                        bitmap = processed,
-                        tag = "ODDSHOT_${activeCamera.code.replace(" ", "")}",
-                        quality = prefs.jpegQuality,
-                        iso = bundle.iso,
-                        shutterNs = bundle.shutterNs,
-                        cameraLabel = activeCamera.code
-                    )
-
-                    if (savedUri != null) {
-                        settings.saveRecipeForMedia(savedUri.toString(), recipe)
-                        // Two-shot modes only keep frame 1 as the original, so it cannot rebuild them
-                        if (origUri != null && prevFrame == null) {
-                            settings.saveOriginalPairUri(savedUri.toString(), origUri.toString())
+                        val thumbScale = 200f / maxOf(processed.width, processed.height).coerceAtLeast(1)
+                        thumb = Bitmap.createScaledBitmap(
+                            processed,
+                            (processed.width * thumbScale).toInt().coerceAtLeast(1),
+                            (processed.height * thumbScale).toInt().coerceAtLeast(1),
+                            true
+                        )
+                        processed.recycle()
+                    } catch (t: Throwable) {
+                        // Includes OutOfMemoryError. Never lose the shot over a filter.
+                        Log.e("OddShot", "Processing failed", t)
+                        if (savedUri == null) {
+                            filterFailed = true
+                            savedUri = listOfNotNull(prevFrame, bundle.bitmap).map { frame ->
+                                runCatching {
+                                    mediaRepository.saveJpeg(
+                                        bitmap = frame,
+                                        quality = prefs.jpegQuality,
+                                        iso = bundle.iso,
+                                        shutterNs = bundle.shutterNs,
+                                        cameraLabel = "ORIGINAL"
+                                    )
+                                }.getOrNull()
+                            }.lastOrNull()
                         }
                     }
-
-                    val thumbScale = 200f / maxOf(processed.width, processed.height).coerceAtLeast(1)
-                    val thumb = Bitmap.createScaledBitmap(
-                        processed,
-                        (processed.width * thumbScale).toInt().coerceAtLeast(1),
-                        (processed.height * thumbScale).toInt().coerceAtLeast(1),
-                        true
-                    )
-
                     bundle.bitmap.recycle()
-                    processed.recycle()
 
                     withContext(Dispatchers.Main) {
+                        val problem = when {
+                            savedUri == null -> "Couldn't save photo. Check free storage."
+                            filterFailed -> "Filter failed, saved without it"
+                            else -> null
+                        }
+                        problem?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
                         lastThumb = thumb
                         lastSavedUri = savedUri
-                        reviewToastVisible = savedUri != null
+                        reviewToastVisible = savedUri != null && thumb != null
                         reviewTrigger++
                         isCapturing = false
                     }

@@ -14,6 +14,7 @@ import kotlin.math.roundToInt
 object LutParser {
     private const val MAX_LUT_FILE_BYTES = 25L * 1024L * 1024L // 25 MB safety cap
     private const val MAX_GL_STRIP_WIDTH = 4096
+    private const val MAX_LUT_VALUES = 65 * 65 * 65 * 3
 
     fun parse(
         input: InputStream,
@@ -67,6 +68,8 @@ object LutParser {
                             val g = parts[1].toFloatOrNull()
                             val b = parts[2].toFloatOrNull()
                             if (r != null && g != null && b != null) {
+                                // Stop early: an oversized file would otherwise exhaust memory
+                                require(values.size < MAX_LUT_VALUES) { "LUT has too many entries." }
                                 values.add(r)
                                 values.add(g)
                                 values.add(b)

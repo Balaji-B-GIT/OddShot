@@ -226,7 +226,7 @@ class Camera2Controller(
 
     fun attachPreviewTexture(texture: SurfaceTexture) {
         previewSurfaceTexture = texture
-        if (cameraDevice == null && !isClosingCamera) {
+        if (cameraDevice == null) {
             openCamera(_currentLens.value?.id)
         } else if (cameraDevice != null) {
             createPreviewSession()
@@ -235,7 +235,7 @@ class Camera2Controller(
 
     fun reopenIfNeeded() {
         startThread()
-        if (previewSurfaceTexture != null && cameraDevice == null && !isClosingCamera) {
+        if (previewSurfaceTexture != null && cameraDevice == null) {
             openCamera(_currentLens.value?.id)
         }
     }
@@ -647,8 +647,29 @@ class Camera2Controller(
     }
 
     fun updateControls(transform: (ManualControlsState) -> ManualControlsState) {
+        val wasLocked = _controls.value.aeAfLocked
         _controls.value = transform(_controls.value)
         updateRepeatingRequest()
+        if (wasLocked && !_controls.value.aeAfLocked) scheduleFocusReset()
+    }
+
+    private val focusReset = Runnable {
+        val c = _controls.value
+        if (lastMeteringRegions == null || c.aeAfLocked || c.isFocusManual) return@Runnable
+        lastMeteringRegions = null
+        val area = activeCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            ?: return@Runnable
+        // Weight 0 clears the tapped region left on the reused request builder
+        val none = arrayOf(MeteringRectangle(area, MeteringRectangle.METERING_WEIGHT_DONT_CARE))
+        previewRequestBuilder?.set(CaptureRequest.CONTROL_AF_REGIONS, none)
+        previewRequestBuilder?.set(CaptureRequest.CONTROL_AE_REGIONS, none)
+        updateRepeatingRequest()
+    }
+
+    /** Tap-to-focus is temporary: return to continuous focus after a few seconds. */
+    private fun scheduleFocusReset() {
+        mainHandler.removeCallbacks(focusReset)
+        mainHandler.postDelayed(focusReset, 4000L)
     }
 
     fun setFlashMode(mode: FlashMode) {
@@ -711,9 +732,10 @@ class Camera2Controller(
         runCatching {
             session.capture(builder.build(), null, handler)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
-            // Keep AF_MODE_AUTO settled briefly instead of resetting to continuous AF immediately
-            session.setRepeatingRequest(builder.build(), null, handler)
+            // Keeps the live ISO/shutter callback attached
+            updateRepeatingRequest()
         }
+        scheduleFocusReset()
     }
 
     fun capturePhoto(
@@ -966,6 +988,7 @@ class Camera2Controller(
 
     fun closeCamera() {
         _isReady.value = false
+        mainHandler.removeCallbacks(focusReset)
         activeCapture?.let { abortActiveCapture(it.id) }
         runCatching { captureSession?.close() }
         captureSession = null

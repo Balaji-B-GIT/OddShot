@@ -240,6 +240,7 @@ class SettingsRepository(context: Context) {
             put("videoExposureLock", p.videoExposureLock)
             put("rollFrameCounter", p.rollFrameCounter)
             put("cameraOrder", orderArr)
+            put("proModeEnabled", p.proModeEnabled)
         }
         prefs.edit()
             .putString(KEY_PREFS, json.toString())

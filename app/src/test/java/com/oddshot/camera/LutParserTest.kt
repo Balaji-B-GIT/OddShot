@@ -56,4 +56,11 @@ class LutParserTest {
         )
         assertTrue(result.isFailure)
     }
+
+    @Test
+    fun stopsReadingOnceTheLargestSupportedLutIsExceeded() {
+        val huge = "LUT_3D_SIZE 65\n" + "0 0 0\n".repeat(65 * 65 * 65 + 1)
+        val result = LutParser.parse(ByteArrayInputStream(huge.toByteArray()), "huge", "Huge")
+        assertEquals("LUT has too many entries.", result.exceptionOrNull()?.message)
+    }
 }

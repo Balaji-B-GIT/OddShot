@@ -188,13 +188,15 @@ class MainActivity : ComponentActivity() {
                 prefs.hapticsEnabled,
                 prefs.mirrorFrontCamera,
                 prefs.jpegQuality,
-                prefs.stabilizationEnabled
+                prefs.stabilizationEnabled,
+                prefs.flashMode
             ) {
                 app.soundEngine.enabled = prefs.soundEnabled
                 app.hapticsEngine.enabled = prefs.hapticsEnabled
                 app.cameraController.setMirrorFront(prefs.mirrorFrontCamera)
                 app.cameraController.setJpegQuality(prefs.jpegQuality)
                 app.cameraController.setStabilizationEnabled(prefs.stabilizationEnabled)
+                app.cameraController.setFlashMode(prefs.flashMode)
             }
 
             OddShotTheme(skin = skin) {
@@ -491,7 +493,8 @@ class MainActivity : ComponentActivity() {
         if (prefs.volumeKeyShutter && isViewfinderActive &&
             (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
         ) {
-            shutterTrigger++
+            // Holding the key repeats the event; take one shot per press
+            if ((event?.repeatCount ?: 0) == 0) shutterTrigger++
             return true
         }
         return super.onKeyDown(keyCode, event)
