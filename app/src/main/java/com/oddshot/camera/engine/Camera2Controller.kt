@@ -24,17 +24,16 @@ import android.util.Rational
 import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
-import androidx.exifinterface.media.ExifInterface
 import com.oddshot.camera.data.MediaRepository
 import com.oddshot.camera.model.CameraLensInfo
 import com.oddshot.camera.model.ExposureMode
 import com.oddshot.camera.model.FlashMode
 import com.oddshot.camera.model.ManualControlsState
+import com.oddshot.camera.util.CaptureOrientation
 import com.oddshot.camera.util.ExifHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.io.ByteArrayInputStream
 import java.io.File
 import kotlin.math.*
 
@@ -391,13 +390,7 @@ class Camera2Controller(
                 img.close()
                 val cap = activeCapture ?: return@setOnImageAvailableListener
                 val rawBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                val exifOrient = runCatching {
-                    ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
-                        ExifInterface.TAG_ORIENTATION,
-                        ExifInterface.ORIENTATION_NORMAL
-                    )
-                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-                val oriented = rawBmp?.let { orientCapturedBitmap(it, exifOrient, cap.jpegOrientationDeg) }
+                val oriented = rawBmp?.let { orientCapturedBitmap(it, cap.jpegOrientationDeg) }
                 synchronized(this@Camera2Controller) {
                     cap.jpegBitmap = oriented
                 }
@@ -434,21 +427,12 @@ class Camera2Controller(
         }
     }
 
-    private fun computeJpegOrientationDegrees(): Int {
-        val dev = deviceRotationDeg
-        return if (isFrontLens) {
-            (sensorOrientation + dev) % 360
-        } else {
-            (sensorOrientation - dev + 360) % 360
-        }
-    }
+    private fun computeJpegOrientationDegrees(): Int =
+        CaptureOrientation.rotationDegrees(sensorOrientation, deviceRotationDeg, isFrontLens)
 
-    private fun orientCapturedBitmap(bmp: Bitmap, exifOrientation: Int, fallbackDegrees: Int): Bitmap {
-        // Respect HAL EXIF orientation first if non-normal; otherwise apply requested orientation
-        val oriented = if (exifOrientation != ExifInterface.ORIENTATION_NORMAL && exifOrientation != ExifInterface.ORIENTATION_UNDEFINED) {
-            ExifHelper.applyExifOrientation(bmp, exifOrientation)
-        } else if (fallbackDegrees != 0) {
-            val m = Matrix().apply { postRotate(fallbackDegrees.toFloat()) }
+    private fun orientCapturedBitmap(bmp: Bitmap, degrees: Int): Bitmap {
+        val oriented = if (degrees != 0) {
+            val m = Matrix().apply { postRotate(degrees.toFloat()) }
             val out = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
             if (out !== bmp) bmp.recycle()
             out
@@ -767,7 +751,9 @@ class Camera2Controller(
                 builder.addTarget(jpegTarget)
                 if (cap.wantRaw) rawReader?.surface?.let { builder.addTarget(it) }
                 builder.set(CaptureRequest.JPEG_QUALITY, jpegQuality.toByte())
-                builder.set(CaptureRequest.JPEG_ORIENTATION, cap.jpegOrientationDeg)
+                // Ask the HAL for unrotated pixels: some devices rotate and others only tag EXIF,
+                // so rotating once in orientCapturedBitmap() is the only consistent option.
+                builder.set(CaptureRequest.JPEG_ORIENTATION, 0)
                 applyControlsToBuilder(builder, isStill = true)
 
                 session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
