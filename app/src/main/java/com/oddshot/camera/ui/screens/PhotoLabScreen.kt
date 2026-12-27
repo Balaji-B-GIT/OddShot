@@ -43,6 +43,7 @@ import com.oddshot.camera.ui.components.FilmCameraGlyph
 import com.oddshot.camera.ui.components.TactilePillButton
 import com.oddshot.camera.ui.components.TactileSlider
 import com.oddshot.camera.util.ExifHelper
+import com.oddshot.camera.util.MediaKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -68,12 +69,9 @@ fun PhotoLabScreen(
     val copiedRecipe by settings.copiedRecipe.collectAsState()
     val prefs by settings.preferences.collectAsState()
 
-    val initialRecipe = remember(sourceUri) {
-        sourceUri?.let { settings.loadRecipeForMedia(it.toString()) }
-            ?: EditRecipe(filmCameraId = prefs.activeCameraId)
-    }
-
-    var recipe by remember(sourceUri) { mutableStateOf(initialRecipe) }
+    var recipe by remember(sourceUri) { mutableStateOf(LabSource.UNTOUCHED) }
+    // The file actually being edited: the clean original when one exists
+    var baseUri by remember(sourceUri) { mutableStateOf<Uri?>(null) }
     var undoStack by remember(sourceUri) { mutableStateOf<List<EditRecipe>>(emptyList()) }
     var redoStack by remember(sourceUri) { mutableStateOf<List<EditRecipe>>(emptyList()) }
 
@@ -109,10 +107,23 @@ fun PhotoLabScreen(
 
     // Load source image + EXIF capture timestamp off main thread
     LaunchedEffect(sourceUri) {
+        originalBitmap = null
+        previewSource = null
+        processedBitmap = null
         if (sourceUri != null) {
             withContext(Dispatchers.IO) {
-                val exif = ExifHelper.readExif(context, sourceUri)
-                val full = mediaRepository.decodeBitmap(sourceUri, maxEdge = 2200)
+                val key = sourceUri.toString()
+                val loaded = LabSource.candidates(
+                    uri = key,
+                    savedRecipe = settings.loadRecipeForMedia(key),
+                    originalUri = settings.getOriginalPairUri(key),
+                    importRecipe = EditRecipe(filmCameraId = settings.preferences.value.activeCameraId)
+                ).firstNotNullOfOrNull { candidate ->
+                    val uri = Uri.parse(candidate.uri)
+                    mediaRepository.decodeBitmap(uri, maxEdge = 2200)?.let { Triple(candidate, uri, it) }
+                }
+                val exif = ExifHelper.readExif(context, loaded?.second ?: sourceUri)
+                val full = loaded?.third
                 val thumb = full?.let { bmp ->
                     val maxEdge = 760
                     val ratio = maxEdge.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1)
@@ -121,6 +132,8 @@ fun PhotoLabScreen(
                     } else bmp
                 }
                 withContext(Dispatchers.Main) {
+                    loaded?.let { recipe = it.first.recipe }
+                    baseUri = loaded?.second
                     originalBitmap = full
                     previewSource = thumb
                     sourceDateMs = exif.dateTakenMs ?: System.currentTimeMillis()
@@ -257,7 +270,14 @@ fun PhotoLabScreen(
                                     quality = prefs.jpegQuality,
                                     cameraLabel = FilmCameraCatalog.byId(recipe.filmCameraId).code
                                 )
-                                if (saved != null) settings.saveRecipeForMedia(saved.toString(), recipe)
+                                if (saved != null) {
+                                    settings.saveRecipeForMedia(saved.toString(), recipe)
+                                    // Re-editing the export starts from the same base. Temporary
+                                    // picker URIs are skipped because they stop working later.
+                                    baseUri?.let { MediaKey.canonical(it.toString()) }
+                                        ?.takeIf { it.startsWith("content://media/external/") }
+                                        ?.let { settings.saveOriginalPairUri(saved.toString(), it) }
+                                }
                                 finalBmp.recycle()
                                 saved
                             }
@@ -381,7 +401,7 @@ fun PhotoLabScreen(
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFFFF6B6B),
-                                    modifier = Modifier.clickable { pushRecipe(EditRecipe()); onTick() }
+                                    modifier = Modifier.clickable { pushRecipe(LabSource.UNTOUCHED); onTick() }
                                 )
                                 Text(
                                     "+ SAVE PRESET",

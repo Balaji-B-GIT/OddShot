@@ -928,5 +928,27 @@ object FilmCameraCatalog {
 
     val VIDEO_CAMERAS: List<FilmCamera> get() = ALL.filter { it.isVideoCamera }
 
-    fun byId(id: String): FilmCamera = ALL.firstOrNull { it.id == id } ?: ALL.first()
+    /** "No filter". Not part of [ALL], so it never shows up in the shelf or the dial. */
+    const val ORIGINAL_ID = "original"
+
+    private val ORIGINAL = FilmCamera(
+        id = ORIGINAL_ID,
+        code = "EDIT",
+        name = "Original",
+        vibeLabel = "No filter",
+        inspiredBy = "",
+        description = "Leaves the photo as it is.",
+        category = CameraCategory.ALL,
+        bodyStyle = CameraBodyStyle.COMPACT_POINT_SHOOT,
+        soundType = ShutterSoundType.MECHANICAL,
+        accentHex = 0xFFFFFFFF,
+        bodyHex = 0xFF222222,
+        grain = 0f,
+        halation = 0f,
+        bloom = 0f,
+        vignette = 0f
+    )
+
+    fun byId(id: String): FilmCamera =
+        if (id == ORIGINAL_ID) ORIGINAL else ALL.firstOrNull { it.id == id } ?: ALL.first()
 }

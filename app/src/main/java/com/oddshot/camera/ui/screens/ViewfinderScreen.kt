@@ -486,7 +486,10 @@ fun ViewfinderScreen(
 
                     if (savedUri != null) {
                         settings.saveRecipeForMedia(savedUri.toString(), recipe)
-                        if (origUri != null) settings.saveOriginalPairUri(savedUri.toString(), origUri.toString())
+                        // Two-shot modes only keep frame 1 as the original, so it cannot rebuild them
+                        if (origUri != null && prevFrame == null) {
+                            settings.saveOriginalPairUri(savedUri.toString(), origUri.toString())
+                        }
                     }
 
                     val thumbScale = 200f / maxOf(processed.width, processed.height).coerceAtLeast(1)

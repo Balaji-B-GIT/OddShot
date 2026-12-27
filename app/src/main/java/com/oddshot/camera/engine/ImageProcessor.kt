@@ -99,6 +99,10 @@ object ImageProcessor {
         val isMono = camera.isMonochrome || saturation <= 0.02f
         val ndCut = if (recipe.lensType == LensType.ND_FILTER) 0.78f else 1.0f
         val caStrength = camera.chromaticAberration * filmMix
+        // "Original" must not add the film S-curve or lose a level to float truncation
+        val isOriginal = camera.id == FilmCameraCatalog.ORIGINAL_ID
+        val sCurve = if (isOriginal) 0f else 0.28f
+        val roundBias = if (isOriginal) 0.5f else 0f
 
         // Process into separate outPixels array (prevents in-place CA scanline corruption!)
         for (y in 0 until h) {
@@ -167,9 +171,9 @@ object ImageProcessor {
                 r = ((r - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
                 g = ((g - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
                 b = ((b - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
-                r = r * 0.72f + (r * r * (3f - 2f * r)) * 0.28f
-                g = g * 0.72f + (g * g * (3f - 2f * g)) * 0.28f
-                b = b * 0.72f + (b * b * (3f - 2f * b)) * 0.28f
+                r = r * (1f - sCurve) + (r * r * (3f - 2f * r)) * sCurve
+                g = g * (1f - sCurve) + (g * g * (3f - 2f * g)) * sCurve
+                b = b * (1f - sCurve) + (b * b * (3f - 2f * b)) * sCurve
 
                 // Split toning using post-contrast luminance (matches GLSL shader)
                 val postLum = 0.299f * r + 0.587f * g + 0.114f * b
@@ -223,9 +227,9 @@ object ImageProcessor {
                     r *= mult; g *= mult; b *= mult
                 }
 
-                val ir = (r.coerceIn(0f, 1f) * 255f).toInt()
-                val ig = (g.coerceIn(0f, 1f) * 255f).toInt()
-                val ib = (b.coerceIn(0f, 1f) * 255f).toInt()
+                val ir = (r.coerceIn(0f, 1f) * 255f + roundBias).toInt()
+                val ig = (g.coerceIn(0f, 1f) * 255f + roundBias).toInt()
+                val ib = (b.coerceIn(0f, 1f) * 255f + roundBias).toInt()
                 outPixels[idx] = (0xFF shl 24) or (ir shl 16) or (ig shl 8) or ib
             }
         }
