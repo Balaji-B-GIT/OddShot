@@ -217,7 +217,7 @@ fun CameraShelfSheet(
                             height = 26.dp
                         )
                     }
-                    items(CameraCategory.entries.filter { it != CameraCategory.ALL }) { cat ->
+                    items(CameraCategory.entries.filter { it != CameraCategory.ALL && it != CameraCategory.VIDEO }) { cat ->
                         TactilePillButton(
                             text = cat.label.uppercase(),
                             active = !favsOnly && selectedCategory == cat,
@@ -236,9 +236,9 @@ fun CameraShelfSheet(
                     val catOk = when {
                         selectedCategory != null -> cam.category == selectedCategory
                         favsOnly -> true
-                        else -> !cam.isVideoCamera
+                        else -> true
                     }
-                    visOk && favOk && catOk
+                    !cam.isVideoCamera && visOk && favOk && catOk
                 }
 
                 LazyVerticalGrid(

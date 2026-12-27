@@ -70,9 +70,7 @@ class MainActivity : ComponentActivity() {
 
         // Apply launcher shortcut action if launched directly into a mode
         val shortcutAction = intent?.action
-        if (shortcutAction == "com.oddshot.camera.ACTION_QUICK_VIDEO") {
-            app.settings.updatePreferences { it.copy(activeCameraId = "vhs_c", onboardingCompleted = true) }
-        } else if (shortcutAction == "com.oddshot.camera.ACTION_QUICK_PHOTO") {
+        if (shortcutAction == "com.oddshot.camera.ACTION_QUICK_PHOTO") {
             app.settings.updatePreferences { it.copy(onboardingCompleted = true) }
         }
 
@@ -89,12 +87,6 @@ class MainActivity : ComponentActivity() {
                     ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                 )
             }
-            var hasAudioPerm by remember {
-                mutableStateOf(
-                    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                )
-            }
-
             var activeOverlay by remember {
                 mutableStateOf(
                     if (shortcutAction == "com.oddshot.camera.ACTION_OPEN_LAB") OverlayScreen.PHOTO_LAB
@@ -129,26 +121,15 @@ class MainActivity : ComponentActivity() {
             ) { map ->
                 hasCameraPerm = map[Manifest.permission.CAMERA] == true ||
                     ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                hasAudioPerm = map[Manifest.permission.RECORD_AUDIO] == true ||
-                    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 if (hasCameraPerm) app.cameraController.reopenIfNeeded()
             }
 
+            // Camera only. Saving needs a storage permission just on Android 9 and older;
+            // the app's own photos are readable without any media permission.
             val requestAllPerms: () -> Unit = {
-                val list = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                when {
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
-                        list.add(Manifest.permission.READ_MEDIA_IMAGES)
-                        list.add(Manifest.permission.READ_MEDIA_VIDEO)
-                        list.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-                    }
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
-                        list.add(Manifest.permission.READ_MEDIA_IMAGES)
-                        list.add(Manifest.permission.READ_MEDIA_VIDEO)
-                    }
-                    Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
-                        list.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                    }
+                val list = mutableListOf(Manifest.permission.CAMERA)
+                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                    list.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 }
                 permLauncher.launch(list.toTypedArray())
             }
@@ -224,7 +205,6 @@ class MainActivity : ComponentActivity() {
                             luts = luts,
                             tiltSensor = app.tiltSensor,
                             hasCameraPermission = hasCameraPerm,
-                            hasAudioPermission = hasAudioPerm,
                             cameraController = app.cameraController,
                             mediaRepository = app.mediaRepository,
                             settings = app.settings,

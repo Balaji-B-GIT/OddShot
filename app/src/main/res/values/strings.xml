@@ -2,6 +2,5 @@
 <resources>
     <string name="app_name">OddShot</string>
     <string name="shortcut_shoot">Quick Shoot</string>
-    <string name="shortcut_video">Camcorder</string>
     <string name="shortcut_lab">Photo Lab</string>
 </resources>

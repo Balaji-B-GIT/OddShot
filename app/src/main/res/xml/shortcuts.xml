@@ -11,16 +11,6 @@
             android:targetClass="com.oddshot.camera.MainActivity" />
     </shortcut>
     <shortcut
-        android:shortcutId="quick_video"
-        android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
-        android:shortcutShortLabel="@string/shortcut_video">
-        <intent
-            android:action="com.oddshot.camera.ACTION_QUICK_VIDEO"
-            android:targetPackage="com.oddshot.camera"
-            android:targetClass="com.oddshot.camera.MainActivity" />
-    </shortcut>
-    <shortcut
         android:shortcutId="quick_lab"
         android:enabled="true"
         android:icon="@mipmap/ic_launcher"

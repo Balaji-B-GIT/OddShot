@@ -237,7 +237,6 @@ class SettingsRepository(context: Context) {
             put("aspectRatio", p.aspectRatio.name)
             put("flashMode", p.flashMode.name)
             put("selfTimer", p.selfTimer.name)
-            put("videoExposureLock", p.videoExposureLock)
             put("rollFrameCounter", p.rollFrameCounter)
             put("cameraOrder", orderArr)
             put("proModeEnabled", p.proModeEnabled)
@@ -290,7 +289,9 @@ class SettingsRepository(context: Context) {
             favoriteCameraIds = favs.toSet(),
             hiddenCameraIds = hidden.toSet(),
             cameraOrder = orderList,
-            activeCameraId = j.optString("activeCameraId", "cpm35"),
+            // Camcorders are gone from this photo-only build
+            activeCameraId = j.optString("activeCameraId", "cpm35")
+                .takeUnless { FilmCameraCatalog.byId(it).isVideoCamera } ?: "cpm35",
             activeProfileId = j.optString("activeProfileId", ""),
             activeLensId = j.optString("activeLensId", "none"),
             activeFlashGel = enumOr(j.optString("activeFlashGel"), FlashGel.NONE),
@@ -300,7 +301,6 @@ class SettingsRepository(context: Context) {
             aspectRatio = enumOr(j.optString("aspectRatio"), AspectRatio.RATIO_4_3),
             flashMode = enumOr(j.optString("flashMode"), FlashMode.OFF),
             selfTimer = enumOr(j.optString("selfTimer"), SelfTimer.OFF),
-            videoExposureLock = j.optBoolean("videoExposureLock", false),
             rollFrameCounter = j.optInt("rollFrameCounter", 1).coerceIn(1, 36),
             proModeEnabled = j.optBoolean("proModeEnabled", false)
         )

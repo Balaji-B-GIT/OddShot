@@ -6,7 +6,6 @@ import org.json.JSONObject
 
 enum class CaptureMode(val label: String) {
     PHOTO("PHOTO"),
-    VIDEO("VIDEO"),
     DOUBLE_EXP("2X EXP"),
     HALF_FRAME("½ FRAME")
 }
@@ -354,7 +353,6 @@ data class AppPreferences(
     val aspectRatio: AspectRatio = AspectRatio.RATIO_4_3,
     val flashMode: FlashMode = FlashMode.OFF,
     val selfTimer: SelfTimer = SelfTimer.OFF,
-    val videoExposureLock: Boolean = false,
     val rollFrameCounter: Int = 1,
     val proModeEnabled: Boolean = false
 )

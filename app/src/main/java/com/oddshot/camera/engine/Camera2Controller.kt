@@ -13,7 +13,6 @@ import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.RggbChannelVector
 import android.media.ImageReader
-import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -34,7 +33,6 @@ import com.oddshot.camera.util.ExifHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.io.File
 import kotlin.math.*
 
 data class CaptureResultBundle(
@@ -71,8 +69,6 @@ class Camera2Controller(
     private var previewSurface: Surface? = null
     private var jpegReader: ImageReader? = null
     private var rawReader: ImageReader? = null
-    private var mediaRecorder: MediaRecorder? = null
-    private var currentVideoFile: File? = null
 
     private var activeCharacteristics: CameraCharacteristics? = null
     private var previewSurfaceTexture: SurfaceTexture? = null
@@ -90,9 +86,7 @@ class Camera2Controller(
     private var stabilizationEnabled = true
     private var currentFlashMode: FlashMode = FlashMode.OFF
     private var mirrorFront = true
-    private var videoExposureLock = false
     private var previewSize = Size(1440, 1080)
-    private var videoSize = Size(1280, 720)
     private var lastMeteringRegions: Array<MeteringRectangle>? = null
 
     private val orientationListener = object : OrientationEventListener(context) {
@@ -124,9 +118,6 @@ class Camera2Controller(
 
     private val _previewAspectRatio = MutableStateFlow(3f / 4f)
     val previewAspectRatio: StateFlow<Float> = _previewAspectRatio.asStateFlow()
-
-    private val _isRecording = MutableStateFlow(false)
-    val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
 
     private val _isReady = MutableStateFlow(false)
     val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
@@ -246,7 +237,6 @@ class Camera2Controller(
     }
 
     fun switchLens(lens: CameraLensInfo) {
-        if (_isRecording.value) return
         if (lens.id == activeLensId && cameraDevice != null) return
         _currentLens.value = lens
         lastMeteringRegions = null
@@ -260,7 +250,6 @@ class Camera2Controller(
     }
 
     fun flipFrontBack() {
-        if (_isRecording.value) return
         val list = _lenses.value
         val cur = _currentLens.value ?: return
         val next = if (cur.isFront) {
@@ -374,12 +363,6 @@ class Camera2Controller(
             ?: Size(1280, 960)
         // Portrait width/height ratio of the camera feed
         _previewAspectRatio.value = previewSize.height.toFloat() / previewSize.width.toFloat().coerceAtLeast(1f)
-
-        val videoCandidates = map.getOutputSizes(MediaRecorder::class.java) ?: emptyArray()
-        videoSize = videoCandidates
-            .firstOrNull { it.width == 1280 && it.height == 720 }
-            ?: videoCandidates.filter { it.width <= 1920 && it.height <= 1080 }.maxByOrNull { it.width * it.height }
-            ?: Size(1280, 720)
 
         jpegReader = ImageReader.newInstance(chosenJpeg.width, chosenJpeg.height, ImageFormat.JPEG, 2).apply {
             setOnImageAvailableListener({ reader ->
@@ -572,9 +555,8 @@ class Camera2Controller(
             else -> builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
         }
 
-        // AE/AWB Lock (or video exposure lock while recording)
-        val lockAe = c.aeAfLocked || (_isRecording.value && videoExposureLock)
-        builder.set(CaptureRequest.CONTROL_AE_LOCK, lockAe)
+        // AE/AWB Lock
+        builder.set(CaptureRequest.CONTROL_AE_LOCK, c.aeAfLocked)
         builder.set(CaptureRequest.CONTROL_AWB_LOCK, c.aeAfLocked)
 
         // Manual White Balance Kelvin with identity COLOR_CORRECTION_TRANSFORM
@@ -604,8 +586,7 @@ class Camera2Controller(
         } else {
             builder.set(
                 CaptureRequest.CONTROL_AF_MODE,
-                if (_isRecording.value) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                else if (lastMeteringRegions != null) CaptureRequest.CONTROL_AF_MODE_AUTO
+                if (lastMeteringRegions != null) CaptureRequest.CONTROL_AF_MODE_AUTO
                 else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
             )
             lastMeteringRegions?.let { regions ->
@@ -614,18 +595,13 @@ class Camera2Controller(
             }
         }
 
-        // OIS / Video Stabilization
+        // Optical stabilization
         val availOis = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: intArrayOf()
         if (stabilizationEnabled && availOis.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)) {
             builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
         } else if (availOis.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)) {
             builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
         }
-        val availEis = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: intArrayOf()
-        if (_isRecording.value && stabilizationEnabled && availEis.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)) {
-            builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
-        }
-
         // Zoom
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val zr = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
@@ -679,11 +655,6 @@ class Camera2Controller(
 
     fun setMirrorFront(mirror: Boolean) {
         mirrorFront = mirror
-    }
-
-    fun setVideoExposureLock(lock: Boolean) {
-        videoExposureLock = lock
-        updateRepeatingRequest()
     }
 
     fun setJpegQuality(quality: Int) {
@@ -879,113 +850,6 @@ class Camera2Controller(
         mainHandler.post { cap.callback(bundle) }
     }
 
-    @Suppress("DEPRECATION")
-    fun startVideoRecording(fps: Int = 24, recordAudio: Boolean = true, onStarted: (Boolean) -> Unit) {
-        val device = cameraDevice ?: run { mainHandler.post { onStarted(false) }; return }
-        val texture = previewSurfaceTexture ?: run { mainHandler.post { onStarted(false) }; return }
-        val handler = backgroundHandler ?: run { mainHandler.post { onStarted(false) }; return }
-        if (_isRecording.value) { mainHandler.post { onStarted(false) }; return }
-
-        runCatching {
-            val outFile = mediaRepository.createVideoFile()
-            currentVideoFile = outFile
-            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(context)
-            } else {
-                MediaRecorder()
-            }
-            recorder.apply {
-                if (recordAudio) setAudioSource(MediaRecorder.AudioSource.MIC)
-                setVideoSource(MediaRecorder.VideoSource.SURFACE)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setOutputFile(outFile.absolutePath)
-                setVideoEncodingBitRate(10_000_000)
-                setVideoFrameRate(fps.coerceIn(15, 30))
-                setVideoSize(videoSize.width, videoSize.height)
-                setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-                if (recordAudio) {
-                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                    setAudioEncodingBitRate(128_000)
-                    setAudioSamplingRate(44100)
-                }
-                setOrientationHint(computeJpegOrientationDegrees())
-                prepare()
-            }
-            mediaRecorder = recorder
-
-            runCatching { captureSession?.close() }
-            captureSession = null
-            previewSurface?.release()
-            texture.setDefaultBufferSize(previewSize.width, previewSize.height)
-            val prevSurf = Surface(texture)
-            val recSurf = recorder.surface
-            previewSurface = prevSurf
-
-            val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
-            builder.addTarget(prevSurf)
-            builder.addTarget(recSurf)
-            // Apply target FPS range if supported
-            val ranges = activeCharacteristics?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-            val matchRange = ranges?.firstOrNull { it.upper == fps } ?: ranges?.firstOrNull { it.upper >= fps }
-            matchRange?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
-            previewRequestBuilder = builder
-
-            device.createCaptureSession(listOf(prevSurf, recSurf), object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) {
-                    captureSession = session
-                    _isRecording.value = true
-                    applyControlsToBuilder(builder, isStill = false)
-                    runCatching {
-                        session.setRepeatingRequest(builder.build(), null, handler)
-                        recorder.start()
-                        mainHandler.post { onStarted(true) }
-                    }.onFailure {
-                        _isRecording.value = false
-                        outFile.delete()
-                        mainHandler.post { onStarted(false) }
-                    }
-                }
-
-                override fun onConfigureFailed(session: CameraCaptureSession) {
-                    _isRecording.value = false
-                    outFile.delete()
-                    mainHandler.post { onStarted(false) }
-                }
-            }, handler)
-        }.onFailure {
-            _cameraError.value = "Video start failed: ${it.message}"
-            currentVideoFile?.delete()
-            currentVideoFile = null
-            _isRecording.value = false
-            mainHandler.post { onStarted(false) }
-        }
-    }
-
-    fun stopVideoRecording(cameraLabel: String, onSaved: (Uri?) -> Unit) {
-        if (!_isRecording.value) { mainHandler.post { onSaved(null) }; return }
-        _isRecording.value = false
-        val file = currentVideoFile
-        currentVideoFile = null
-
-        val stopOk = runCatching { mediaRecorder?.stop() }.isSuccess
-        runCatching { mediaRecorder?.reset(); mediaRecorder?.release() }
-        mediaRecorder = null
-
-        runCatching { captureSession?.close() }
-        captureSession = null
-        createPreviewSession()
-
-        Thread {
-            val uri = if (stopOk && file != null) {
-                mediaRepository.publishVideoToGallery(file, cameraLabel)
-            } else {
-                file?.delete()
-                null
-            }
-            mainHandler.post { onSaved(uri) }
-        }.start()
-    }
-
     fun closeCamera() {
         _isReady.value = false
         mainHandler.removeCallbacks(focusReset)
@@ -1004,9 +868,6 @@ class Camera2Controller(
         jpegReader = null
         runCatching { rawReader?.close() }
         rawReader = null
-        runCatching { mediaRecorder?.release() }
-        mediaRecorder = null
-        _isRecording.value = false
     }
 
     private fun kelvinToRggb(kelvin: Int): RggbChannelVector {

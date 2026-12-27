@@ -61,7 +61,6 @@ fun ViewfinderScreen(
     luts: List<LutMetadata>,
     tiltSensor: TiltSensorEngine,
     hasCameraPermission: Boolean,
-    hasAudioPermission: Boolean,
     cameraController: Camera2Controller,
     mediaRepository: MediaRepository,
     settings: SettingsRepository,
@@ -89,7 +88,6 @@ fun ViewfinderScreen(
     val liveIso by cameraController.liveIso.collectAsState()
     val liveShutterNs by cameraController.liveShutterNs.collectAsState()
     val feedAspectRatio by cameraController.previewAspectRatio.collectAsState()
-    val isRecording by cameraController.isRecording.collectAsState()
     val cameraError by cameraController.cameraError.collectAsState()
 
     val activeCamera = remember(prefs.activeCameraId) { FilmCameraCatalog.byId(prefs.activeCameraId) }
@@ -106,7 +104,6 @@ fun ViewfinderScreen(
     var flashOverlayAlpha by remember { mutableFloatStateOf(0f) }
     var screenGelFlashVisible by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
-    var recordingSeconds by remember { mutableIntStateOf(0) }
     var histogram by remember { mutableStateOf(HistogramData()) }
     var currentLeakSeed by remember { mutableIntStateOf(0) }
     var firstFrameBmp by remember { mutableStateOf<Bitmap?>(null) }
@@ -156,13 +153,6 @@ fun ViewfinderScreen(
         }
     }
 
-    LaunchedEffect(activeCamera.id) {
-        if (!isRecording) {
-            if (activeCamera.isVideoCamera) captureMode = CaptureMode.VIDEO
-            else if (captureMode == CaptureMode.VIDEO) captureMode = CaptureMode.PHOTO
-        }
-    }
-
     // Keep SettingsSheet's Pro/Manual toggle in sync with the physical A ↔ M puck
     LaunchedEffect(prefs.proModeEnabled) {
         val wantManual = prefs.proModeEnabled
@@ -184,16 +174,6 @@ fun ViewfinderScreen(
                 )
             }
             if (nextMode == ExposureMode.AUTO) showFocusRing = false
-        }
-    }
-
-    LaunchedEffect(isRecording) {
-        if (isRecording) {
-            recordingSeconds = 0
-            while (true) {
-                delay(1000)
-                recordingSeconds++
-            }
         }
     }
 
@@ -247,7 +227,6 @@ fun ViewfinderScreen(
     }
 
     fun stepFilmStock(step: Int) {
-        if (isRecording) return
         val list = orderedPhotoCameras
         val idx = list.indexOfFirst { it.id == prefs.activeCameraId }.let { if (it < 0) 0 else it }
         val next = list[((idx + step) % list.size + list.size) % list.size]
@@ -342,7 +321,7 @@ fun ViewfinderScreen(
     }
 
     fun cyclePhysicalLens(step: Int) {
-        if (isRecording || lenses.isEmpty()) return
+        if (lenses.isEmpty()) return
         val idx = lenses.indexOfFirst { it.id == currentLens?.id }.coerceAtLeast(0)
         val next = lenses[(idx + step + lenses.size) % lenses.size]
         cameraController.switchLens(next)
@@ -363,28 +342,6 @@ fun ViewfinderScreen(
 
         if (!hasCameraPermission) {
             onRequestPermissions()
-            return
-        }
-
-        if (captureMode == CaptureMode.VIDEO) {
-            if (isRecording) {
-                soundEngine.play(SoundEngine.SoundKey.VIDEO_BEEP, 0.8f, 0.85f)
-                hapticsEngine.shutterSnap()
-                cameraController.stopVideoRecording(activeCamera.code) { savedUri ->
-                    Toast.makeText(
-                        context,
-                        if (savedUri != null) "Clip saved to OddShot Roll!" else "Clip too short / failed",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            } else {
-                soundEngine.play(SoundEngine.SoundKey.VIDEO_BEEP, 0.8f, 1.1f)
-                hapticsEngine.shutterSnap()
-                cameraController.setVideoExposureLock(prefs.videoExposureLock)
-                cameraController.startVideoRecording(activeCamera.videoFps, recordAudio = hasAudioPermission) { started ->
-                    if (!started) Toast.makeText(context, "Unable to start recording", Toast.LENGTH_SHORT).show()
-                }
-            }
             return
         }
 
@@ -673,11 +630,9 @@ fun ViewfinderScreen(
                         tiltY = tiltState.y,
                         onStep = { step -> stepFilmStock(step) },
                         onTap = {
-                            if (!isRecording) {
-                                soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.72f)
-                                hapticsEngine.toggleClick()
-                                onOpenShelf()
-                            }
+                            soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.72f)
+                            hapticsEngine.toggleClick()
+                            onOpenShelf()
                         },
                         modifier = Modifier
                             .width(drumHorizontalW)
@@ -766,11 +721,9 @@ fun ViewfinderScreen(
                                     }
                                 },
                                 onDoubleTapFlip = {
-                                    if (!isRecording) {
-                                        cameraController.flipFrontBack()
-                                        soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.8f)
-                                        hapticsEngine.toggleClick()
-                                    }
+                                    cameraController.flipFrontBack()
+                                    soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.8f)
+                                    hapticsEngine.toggleClick()
                                 },
                                 onHistogramUpdate = { h -> histogram = h },
                                 modifier = Modifier.fillMaxSize()
@@ -833,42 +786,13 @@ fun ViewfinderScreen(
                         }
                     }
 
-                    // Camcorder HUD only when user chose a camcorder from the Shelf
-                    if (captureMode == CaptureMode.VIDEO) {
-                        CamcorderHudOverlay(
-                            cameraCode = activeCamera.code,
-                            videoFps = activeCamera.videoFps,
-                            isRecording = isRecording,
-                            elapsedSeconds = recordingSeconds,
-                            modifier = Modifier.align(Alignment.TopCenter)
-                        )
-                        if (!isRecording) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = if (prefs.showHistogram && isManualActive) 104.dp else 44.dp, end = 10.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color.Black.copy(alpha = 0.64f))
-                                    .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        val fallback = orderedPhotoCameras.firstOrNull() ?: FilmCameraCatalog.PHOTO_CAMERAS.first()
-                                        settings.updatePreferences { it.copy(activeCameraId = fallback.id) }
-                                        soundEngine.play(SoundEngine.SoundKey.TOGGLE_CLICK, 0.7f)
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text("← PHOTO", fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Black, color = accent)
-                            }
-                        }
-                    }
-
                     // Live histogram in Manual mode only
                     if (prefs.showHistogram && isManualActive) {
                         LiveHistogramOverlay(
                             data = histogram,
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = if (captureMode == CaptureMode.VIDEO) 42.dp else 10.dp, end = 10.dp)
+                                .padding(top = 10.dp, end = 10.dp)
                         )
                     }
 
@@ -876,7 +800,7 @@ fun ViewfinderScreen(
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(top = if (captureMode == CaptureMode.VIDEO) 42.dp else 10.dp, start = 10.dp),
+                            .padding(top = 10.dp, start = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (activeLensAttachment.type != LensType.NONE) MiniBadge(activeLensAttachment.code, Color(activeLensAttachment.accentHex))
@@ -1143,8 +1067,8 @@ fun ViewfinderScreen(
                     NotBoringShutterCoin(
                         skin = skin,
                         diameter = shutterDiameter,
-                        isVideoMode = captureMode == CaptureMode.VIDEO,
-                        isRecording = isRecording,
+                        isVideoMode = false,
+                        isRecording = false,
                         tiltX = tiltState.x,
                         tiltY = tiltState.y,
                         onShutterClick = { executeShutter() },

@@ -136,7 +136,15 @@ fun GalleryScreen(
                     .padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                itemsIndexed(listOf("ALL", "PHOTO", "VIDEO", "RAW", "★ FAV")) { idx, label ->
+                // The VIDEO tab only shows for clips recorded by earlier builds
+                val tabs = listOfNotNull(
+                    0 to "ALL",
+                    1 to "PHOTO",
+                    (2 to "VIDEO").takeIf { items.any { it.isVideo } },
+                    3 to "RAW",
+                    4 to "★ FAV"
+                )
+                itemsIndexed(tabs) { _, (idx, label) ->
                     TactilePillButton(
                         text = label,
                         active = filterTab == idx,

@@ -192,8 +192,8 @@ fun SettingsSheet(
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(saveOriginalPair = v) }; onTick() }
             )
             SettingsToggleRow(
-                title = "Optical / Video Stabilization",
-                subtitle = "Enable hardware OIS & EIS stabilization when supported",
+                title = "Stabilization",
+                subtitle = "Use optical stabilization when the lens has it",
                 checked = prefs.stabilizationEnabled,
                 accent = accent,
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(stabilizationEnabled = v) }; onTick() }
@@ -335,13 +335,6 @@ fun SettingsSheet(
                 checked = prefs.mirrorFrontCamera,
                 accent = accent,
                 onCheckedChange = { v -> onUpdatePrefs { it.copy(mirrorFrontCamera = v) }; onTick() }
-            )
-            SettingsToggleRow(
-                title = "Video Exposure Lock",
-                subtitle = "Hold exposure constant while recording camcorder clips",
-                checked = prefs.videoExposureLock,
-                accent = accent,
-                onCheckedChange = { v -> onUpdatePrefs { it.copy(videoExposureLock = v) }; onTick() }
             )
 
             Box(

@@ -196,63 +196,6 @@ fun DateStampPreview(
     }
 }
 
-/**
- * Retro VHS / Super 8 camcorder HUD showing the active camera's real FPS.
- */
-@Composable
-fun CamcorderHudOverlay(
-    cameraCode: String,
-    videoFps: Int,
-    isRecording: Boolean,
-    elapsedSeconds: Int,
-    modifier: Modifier = Modifier
-) {
-    val mins = elapsedSeconds / 60
-    val secs = elapsedSeconds % 60
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color.Black.copy(alpha = 0.45f))
-                .padding(horizontal = 7.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(if (isRecording) Color(0xFFFF3B30) else Color(0xFF34D399))
-            )
-            Text(
-                text = if (isRecording) "REC %02d:%02d".format(mins, secs) else "STBY • $cameraCode",
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                letterSpacing = 0.8.sp
-            )
-        }
-        Text(
-            text = "SP ${videoFps}FPS",
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.White.copy(alpha = 0.82f),
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color.Black.copy(alpha = 0.45f))
-                .padding(horizontal = 6.dp, vertical = 3.dp)
-        )
-    }
-}
-
 @Composable
 fun FilmCameraGlyph(
     style: CameraBodyStyle,
